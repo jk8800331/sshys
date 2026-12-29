@@ -12,7 +12,6 @@ import type {
   SyncAction,
   SyncSettings,
   SyncSummary,
-  TabbyImportSummary,
 } from '@/types'
 
 export const api = {
@@ -47,16 +46,8 @@ export const api = {
     invoke<ImportResult>('commit_import', { previewId, mode }),
   cancelImport: (previewId?: string | null) =>
     invoke<void>('cancel_import', { previewId: previewId ?? null }),
-  importSshConfig: (path?: string | null) => invoke<number>('import_ssh_config', { path: path ?? null }),
   exportSshConfig: () => invoke<string>('export_ssh_config'),
   getDefaultTabbyConfigPath: () => invoke<string>('get_default_tabby_config_path'),
-  importTabbyConfig: (path?: string | null) =>
-    invoke<TabbyImportSummary>('import_tabby_config', { path: path ?? null }),
-  importTabbyFromGitee: (gistUrlOrId: string, token?: string | null) =>
-    invoke<TabbyImportSummary>('import_tabby_from_gitee', {
-      gistUrlOrId,
-      token: token?.trim() ? token.trim() : null,
-    }),
   getDataDir: () => invoke<string>('get_data_dir'),
 
   // Terminal streaming (raw binary Channel)
@@ -76,6 +67,8 @@ export const api = {
   sshResize: (sessionId: string, cols: number, rows: number) =>
     invoke<void>('ssh_resize', { sessionId, cols, rows }),
   sshDisconnect: (sessionId: string) => invoke<void>('ssh_disconnect', { sessionId }),
+  respondHostKey: (requestId: string, accept: boolean) =>
+    invoke<void>('respond_host_key', { requestId, accept }),
 
   // Batch & Status
   batchExec: (hostIds: string[], command: string) =>

@@ -9,7 +9,7 @@ use crate::model::{HostEntry, SftpEntry};
 use crate::ssh::{connect_host, ConnectedSession};
 
 async fn open_sftp(host: &HostEntry, all_hosts: &[HostEntry]) -> AppResult<(ConnectedSession, SftpSession)> {
-    let connected = connect_host(host, all_hosts).await?;
+    let connected = connect_host(host, all_hosts, None).await?;
     let channel = match connected.handle.channel_open_session().await {
         Ok(ch) => ch,
         Err(e) => {

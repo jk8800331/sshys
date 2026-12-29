@@ -83,23 +83,6 @@ export interface SftpEntry {
   permissions?: number | null
 }
 
-export interface TabbyImportSummary {
-  source: string
-  fileName: string
-  imported: number
-  skippedExisting: number
-  skippedNonSsh: number
-  skippedTemplates: number
-  skippedInvalid: number
-  withPassword: number
-  withKey: number
-  withJumpHost: number
-  missingPassword: number
-  groupsMapped: number
-  hasVault: boolean
-  hasAuthFile: boolean
-}
-
 export type ImportMode = 'append' | 'overwrite' | 'replace'
 
 export type ImportHostStatus = 'new' | 'conflict'

@@ -352,6 +352,9 @@ async function runAction(action: SyncAction) {
           <ShieldCheck :size="16" style="flex-shrink: 0; margin-top: 1px" />
           <span>上传前使用 <strong>Argon2id + AES-256-GCM</strong> 本地加密为 <code>sshys-vault.enc</code>，支持智能合并、上传覆盖远端、下载合并或覆盖本地。</span>
         </div>
+        <div class="hint" style="margin: -4px 0 12px">
+          GitHub/Gitee 同步前会校验目标为私有；GitHub 历史提交会保留旧密文，删除主机或更换主密码不会清除历史版本。
+        </div>
 
         <div class="field">
           <label>同步通道</label>

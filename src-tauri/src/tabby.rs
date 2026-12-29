@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use chrono::Utc;
+#[cfg(test)]
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::Value;
 use zeroize::Zeroizing;
@@ -22,6 +23,7 @@ use crate::vault;
 const DEFAULT_TABBY_GROUP: &str = "Tabby 导入";
 const TABBY_CONFIG_CANDIDATES: &[&str] = &["config.yaml", "config.yml", "config.json"];
 
+#[cfg(test)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabbyImportSummary {
@@ -801,25 +803,6 @@ pub fn apply_tabby_import(
     Ok((result, rollback, cleanup))
 }
 
-fn result_to_legacy_summary(r: &ImportResult) -> TabbyImportSummary {
-    TabbyImportSummary {
-        source: r.source.clone(),
-        file_name: r.file_name.clone(),
-        imported: r.imported,
-        skipped_existing: r.skipped_existing + r.skipped_dup_in_source,
-        skipped_non_ssh: r.skipped_non_ssh,
-        skipped_templates: r.skipped_templates,
-        skipped_invalid: r.skipped_invalid,
-        with_password: r.with_password,
-        with_key: r.with_key,
-        with_jump_host: r.with_jump_host,
-        missing_password: r.missing_password,
-        groups_mapped: r.groups_mapped,
-        has_vault: r.has_vault,
-        has_auth_file: r.has_auth_file,
-    }
-}
-
 pub struct LoadedTabbyLocal {
     pub source: String,
     pub file_name: String,
@@ -852,23 +835,6 @@ pub fn read_tabby_local(path: Option<String>) -> AppResult<LoadedTabbyLocal> {
         file_name,
         yaml_text: content,
     })
-}
-
-/// Read-only import from a local Tabby `config.yaml` file (Append mode).
-pub fn import_tabby_local(
-    path: Option<String>,
-    vault_data: &mut VaultData,
-) -> AppResult<TabbyImportSummary> {
-    let loaded = read_tabby_local(path)?;
-    let (result, _, _) = apply_tabby_import(
-        &loaded.yaml_text,
-        &loaded.source,
-        &loaded.file_name,
-        false,
-        ImportMode::Append,
-        vault_data,
-    )?;
-    Ok(result_to_legacy_summary(&result))
 }
 
 fn pick_tabby_gist_file(files: &HashMap<String, GiteeGistFile>) -> Option<(String, &GiteeGistFile)> {
@@ -974,21 +940,6 @@ pub async fn fetch_tabby_from_gitee(
         yaml_text,
         has_auth_file: auth_file_is_nonempty(&gist.files),
     })
-}
-
-pub fn import_fetched_tabby(
-    fetched: &FetchedTabbyGitee,
-    vault_data: &mut VaultData,
-) -> AppResult<TabbyImportSummary> {
-    let (result, _, _) = apply_tabby_import(
-        &fetched.yaml_text,
-        &fetched.source,
-        &fetched.file_name,
-        fetched.has_auth_file,
-        ImportMode::Append,
-        vault_data,
-    )?;
-    Ok(result_to_legacy_summary(&result))
 }
 
 #[cfg(test)]

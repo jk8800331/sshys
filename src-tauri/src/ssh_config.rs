@@ -481,13 +481,6 @@ pub fn apply_ssh_import(
     Ok((result, cleanup))
 }
 
-/// Import hosts from `~/.ssh/config` (and direct `Include` files) in Append mode.
-pub fn import_ssh_config(path: Option<String>, vault: &mut VaultData) -> AppResult<usize> {
-    let parsed = parse_ssh_config(path)?;
-    let (result, _) = apply_ssh_import(&parsed, ImportMode::Append, vault)?;
-    Ok(result.imported)
-}
-
 pub(crate) fn is_bad_control(c: char) -> bool {
     c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
 }
@@ -668,7 +661,7 @@ mod tests {
         assert_eq!(updated_web.port, 2222);
         assert_eq!(updated_web.group, "新组");
         assert_eq!(updated_web.terminal_theme.as_deref(), Some("dracula"));
-        assert_eq!(cleanup_over.delete_passwords, vec![old_id.clone()]);
+        assert_eq!(cleanup_over.delete_all_secrets, vec![old_id.clone()]);
 
         // Replace
         let mut v_rep = VaultData { version: 1, hosts: vec![existing, keep], snippets: vec![], secrets: None, updated_at: Utc::now() };

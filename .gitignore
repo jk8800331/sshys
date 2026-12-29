@@ -1,6 +1,15 @@
 node_modules
 dist
+dist-release
 src-tauri/target
 src-tauri/gen
 .DS_Store
 *.log
+.env
+.env.*
+.idea
+.vscode
+*.pem
+*.key
+*.p12
+*.pfx

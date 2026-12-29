@@ -895,4 +895,85 @@ mod tests {
         assert_eq!(v.hosts[0].group, "生产环境");
         assert_eq!(v.hosts[1].group, "基础节点");
     }
+
+    #[test]
+    fn connection_identity_ignores_display_fields_and_default_key_path() {
+        let mut host = HostEntry::new(
+            "prod".into(),
+            "生产".into(),
+            "Example.COM".into(),
+            22,
+            "deploy".into(),
+            AuthMethod::Key,
+        );
+        let mut default_key = host.clone();
+        default_key.key_path = Some("~/.ssh/id_ed25519".into());
+        assert!(host.same_connection_identity(&default_key));
+
+        let mut renamed = host.clone();
+        renamed.name = "prod-renamed".into();
+        renamed.group = "其他".into();
+        renamed.tags = vec!["tag".into()];
+        renamed.description = "description".into();
+        renamed.terminal_theme = Some("dracula".into());
+        assert!(host.same_connection_identity(&renamed));
+
+        host.key_path = Some("/tmp/other-key".into());
+        assert!(!host.same_connection_identity(&default_key));
+
+        let mut different_port = host.clone();
+        different_port.port = 2222;
+        assert!(!host.same_connection_identity(&different_port));
+
+        let mut different_host = host.clone();
+        different_host.hostname = "evil.example".into();
+        assert!(!host.same_connection_identity(&different_host));
+
+        let mut password = HostEntry::new(
+            "p".into(),
+            "生产".into(),
+            "10.0.0.1".into(),
+            22,
+            "root".into(),
+            AuthMethod::Password,
+        );
+        let mut with_ignored_key = password.clone();
+        with_ignored_key.key_path = Some("/unused/key".into());
+        assert!(password.same_connection_identity(&with_ignored_key));
+        password.proxy_jump = Some("jump-a".into());
+        assert!(!password.same_connection_identity(&with_ignored_key));
+    }
+
+    #[test]
+    fn bound_secret_is_retired_when_host_identity_changes() {
+        let host = HostEntry::new(
+            "prod".into(),
+            "生产".into(),
+            "10.0.0.1".into(),
+            22,
+            "deploy".into(),
+            AuthMethod::Password,
+        );
+        let wrapped = encode_bound_secret(&host, "secret-value").unwrap();
+        assert!(matches!(
+            inspect_bound_secret(&host, &wrapped),
+            BoundSecretState::Matched(value) if value.as_str() == "secret-value"
+        ));
+
+        let mut moved = host.clone();
+        moved.hostname = "203.0.113.10".into();
+        assert!(matches!(
+            inspect_bound_secret(&moved, &wrapped),
+            BoundSecretState::Retired
+        ));
+
+        assert!(matches!(
+            inspect_bound_secret(&host, "legacy-raw-secret"),
+            BoundSecretState::Legacy(value) if value.as_str() == "legacy-raw-secret"
+        ));
+        assert!(matches!(
+            inspect_bound_secret(&host, "sshys-bound-secret-v1:not-json"),
+            BoundSecretState::Retired
+        ));
+    }
 }

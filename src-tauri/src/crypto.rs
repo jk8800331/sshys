@@ -208,6 +208,8 @@ mod tests {
         assert_eq!(decrypted.hosts.len(), 1);
         assert_eq!(decrypted.hosts[0].name, "prod-01");
         assert!(decrypt_json::<VaultData>(&encrypted, "wrong-password").is_err());
+        let envelope: EncryptedEnvelope = serde_json::from_slice(&encrypted).unwrap();
+        assert_eq!(envelope.v, ENVELOPE_VERSION);
     }
 
     #[test]
@@ -218,5 +220,40 @@ mod tests {
         env.kdf = "pbkdf2".into();
         let tampered = serde_json::to_vec(&env).unwrap();
         assert!(decrypt_json::<VaultData>(&tampered, "pw").is_err());
+    }
+
+    #[test]
+    fn decrypts_legacy_v2_envelopes_with_legacy_kdf() {
+        let vault = VaultData::default();
+        let legacy = encrypt_with_params(
+            &vault,
+            "legacy-passphrase",
+            LEGACY_ENVELOPE_VERSION,
+            LEGACY_KDF,
+        )
+        .unwrap();
+        let envelope: EncryptedEnvelope = serde_json::from_slice(&legacy).unwrap();
+        assert_eq!(envelope.v, LEGACY_ENVELOPE_VERSION);
+        let decrypted: VaultData =
+            decrypt_json(&legacy, "legacy-passphrase").unwrap();
+        assert_eq!(decrypted.hosts.len(), 0);
+    }
+
+    #[test]
+    fn rejects_version_downgrade() {
+        let vault = VaultData::default();
+        let encrypted = encrypt_json(&vault, "correct horse battery staple").unwrap();
+        let mut envelope: EncryptedEnvelope = serde_json::from_slice(&encrypted).unwrap();
+        envelope.v = LEGACY_ENVELOPE_VERSION;
+        let tampered = serde_json::to_vec(&envelope).unwrap();
+        assert!(decrypt_json::<VaultData>(&tampered, "correct horse battery staple").is_err());
+    }
+
+    #[test]
+    fn validates_new_master_password_strength() {
+        assert!(validate_new_master_password("short").is_err());
+        assert!(validate_new_master_password("123456789012").is_err());
+        assert!(validate_new_master_password("aaaaaaaaaaaa").is_err());
+        assert!(validate_new_master_password("correct horse battery staple").is_ok());
     }
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import {
   Activity,
   AlertTriangle,
@@ -54,6 +55,14 @@ interface ToastItem {
   id: number
   text: string
   type: ToastType
+}
+
+interface HostKeyRequestPayload {
+  requestId: string
+  hostLabel: string
+  targetKey: string
+  algorithm: string
+  fingerprint: string
 }
 
 interface HostListPrefs {
@@ -263,8 +272,26 @@ async function reload() {
   }
 }
 
+let unlistenHostKey: UnlistenFn | null = null
+
 onMounted(async () => {
   window.addEventListener('resize', onWindowResize)
+  try {
+    unlistenHostKey = await listen<HostKeyRequestPayload>('ssh:host-key-request', (event) => {
+      const payload = event.payload
+      const accepted = window.confirm(
+        `首次连接到主机「${payload.hostLabel}」(${payload.targetKey})。\n\n` +
+          `服务器 SSH 主机密钥指纹（${payload.algorithm}）：\n${payload.fingerprint}\n\n` +
+          '请通过可信渠道核对指纹。仅在确认指纹正确后选择“确定”，否则选择“取消”。\n\n' +
+          '是否信任该主机并继续连接？'
+      )
+      void api.respondHostKey(payload.requestId, accepted).catch((e) => {
+        notify(`主机指纹确认失败：${String(e)}`, 'error')
+      })
+    })
+  } catch (e) {
+    notify(`监听主机指纹确认请求失败：${String(e)}`, 'error')
+  }
   await reload()
   dataDir.value = await api.getDataDir().catch(() => '')
 })
@@ -272,6 +299,8 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onWindowResize)
   stopSidebarResize()
+  unlistenHostKey?.()
+  unlistenHostKey = null
 })
 
 const isSearching = computed(() => search.value.trim().length > 0)

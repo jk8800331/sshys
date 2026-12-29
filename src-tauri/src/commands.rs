@@ -17,7 +17,7 @@ use crate::sftp;
 use crate::ssh::{self, SessionInput, SessionManager};
 use crate::ssh_config::{self, AppliedSecretCleanup};
 use crate::sync;
-use crate::tabby::{self, TabbyImportSummary};
+use crate::tabby;
 use crate::vault;
 
 pub enum StagedImportSource {
@@ -38,6 +38,8 @@ pub struct StagedImport {
 pub struct AppState {
     pub sessions: Arc<SessionManager>,
     pub pending_import: Mutex<Option<StagedImport>>,
+    pub host_key_prompts: Arc<ssh::HostKeyPrompts>,
+    pub vault_lock: tokio::sync::Mutex<()>,
 }
 
 fn to_host_view(entry: HostEntry) -> HostView {
@@ -82,7 +84,11 @@ pub fn list_hosts() -> AppResult<Vec<HostView>> {
 }
 
 #[tauri::command]
-pub fn upsert_host(input: HostUpsertInput) -> AppResult<HostView> {
+pub async fn upsert_host(
+    state: State<'_, AppState>,
+    input: HostUpsertInput,
+) -> AppResult<HostView> {
+    let _guard = state.vault_lock.lock().await;
     let mut v = vault::load_vault()?;
     let entry = vault::upsert_host(&mut v, input)?;
     vault::save_vault(&v)?;
@@ -90,7 +96,12 @@ pub fn upsert_host(input: HostUpsertInput) -> AppResult<HostView> {
 }
 
 #[tauri::command]
-pub fn set_host_theme(host_id: String, terminal_theme: Option<String>) -> AppResult<HostView> {
+pub async fn set_host_theme(
+    state: State<'_, AppState>,
+    host_id: String,
+    terminal_theme: Option<String>,
+) -> AppResult<HostView> {
+    let _guard = state.vault_lock.lock().await;
     let mut v = vault::load_vault()?;
     let now = Utc::now();
     let entry = v
@@ -107,7 +118,8 @@ pub fn set_host_theme(host_id: String, terminal_theme: Option<String>) -> AppRes
 }
 
 #[tauri::command]
-pub fn delete_host(id: String) -> AppResult<()> {
+pub async fn delete_host(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let _guard = state.vault_lock.lock().await;
     let mut v = vault::load_vault()?;
     vault::soft_delete_host(&mut v, &id)?;
     vault::save_vault(&v)?;
@@ -115,7 +127,12 @@ pub fn delete_host(id: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn rename_group(old_group: String, new_group: String) -> AppResult<usize> {
+pub async fn rename_group(
+    state: State<'_, AppState>,
+    old_group: String,
+    new_group: String,
+) -> AppResult<usize> {
+    let _guard = state.vault_lock.lock().await;
     let mut v = vault::load_vault()?;
     let updated = vault::rename_group(&mut v, &old_group, &new_group)?;
     if updated > 0 {
@@ -125,7 +142,12 @@ pub fn rename_group(old_group: String, new_group: String) -> AppResult<usize> {
 }
 
 #[tauri::command]
-pub fn move_host_to_group(host_id: String, new_group: String) -> AppResult<HostView> {
+pub async fn move_host_to_group(
+    state: State<'_, AppState>,
+    host_id: String,
+    new_group: String,
+) -> AppResult<HostView> {
+    let _guard = state.vault_lock.lock().await;
     let mut v = vault::load_vault()?;
     let entry = vault::move_host_to_group(&mut v, &host_id, &new_group)?;
     vault::save_vault(&v)?;
@@ -139,7 +161,14 @@ pub fn list_snippets() -> AppResult<Vec<Snippet>> {
 }
 
 #[tauri::command]
-pub fn upsert_snippet(id: Option<String>, name: String, command: String, description: String) -> AppResult<Snippet> {
+pub async fn upsert_snippet(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    command: String,
+    description: String,
+) -> AppResult<Snippet> {
+    let _guard = state.vault_lock.lock().await;
     let mut v = vault::load_vault()?;
     let now = Utc::now();
     let snippet = if let Some(sid) = id.filter(|s| !s.is_empty()) {
@@ -268,11 +297,12 @@ pub async fn preview_tabby_gitee_import(
 }
 
 #[tauri::command]
-pub fn commit_import(
+pub async fn commit_import(
     state: State<'_, AppState>,
     preview_id: String,
     mode: ImportMode,
 ) -> AppResult<ImportResult> {
+    let _guard = state.vault_lock.lock().await;
     let staged = {
         let mut guard = state
             .pending_import
@@ -369,16 +399,6 @@ pub fn cancel_import(state: State<'_, AppState>, preview_id: Option<String>) -> 
 }
 
 #[tauri::command]
-pub fn import_ssh_config(path: Option<String>) -> AppResult<usize> {
-    let mut v = vault::load_vault()?;
-    let count = ssh_config::import_ssh_config(path, &mut v)?;
-    if count > 0 {
-        vault::save_vault(&v)?;
-    }
-    Ok(count)
-}
-
-#[tauri::command]
 pub fn export_ssh_config() -> AppResult<String> {
     let v = vault::load_vault()?;
     Ok(ssh_config::export_ssh_config_text(&v))
@@ -387,36 +407,6 @@ pub fn export_ssh_config() -> AppResult<String> {
 #[tauri::command]
 pub fn get_default_tabby_config_path() -> AppResult<String> {
     Ok(tabby::default_tabby_config_path()?.to_string_lossy().to_string())
-}
-
-#[tauri::command]
-pub fn import_tabby_config(path: Option<String>) -> AppResult<TabbyImportSummary> {
-    let mut v = vault::load_vault()?;
-    let summary = tabby::import_tabby_local(path, &mut v)?;
-    if summary.imported > 0 {
-        vault::save_vault(&v)?;
-    }
-    Ok(summary)
-}
-
-#[tauri::command]
-pub async fn import_tabby_from_gitee(
-    gist_url_or_id: String,
-    token: Option<String>,
-) -> AppResult<TabbyImportSummary> {
-    let token = token.map(Zeroizing::new);
-    // Fetch over the network first so concurrent local vault edits/syncs are never overwritten.
-    let fetched = tabby::fetch_tabby_from_gitee(
-        &gist_url_or_id,
-        token.as_deref().map(String::as_str),
-    )
-    .await?;
-    let mut v = vault::load_vault()?;
-    let summary = tabby::import_fetched_tabby(&fetched, &mut v)?;
-    if summary.imported > 0 {
-        vault::save_vault(&v)?;
-    }
-    Ok(summary)
 }
 
 #[tauri::command]
@@ -442,7 +432,22 @@ pub async fn ssh_connect(
         .find(|h| h.id == host_id && !h.deleted)
         .cloned()
         .ok_or_else(|| AppError::HostNotFound(host_id))?;
-    ssh::open_terminal_session(app, host, v.hosts, cols, rows, on_output, state.sessions.clone()).await
+    ssh::open_terminal_session(
+        app,
+        host,
+        v.hosts,
+        cols,
+        rows,
+        on_output,
+        state.sessions.clone(),
+        state.host_key_prompts.clone(),
+    )
+    .await
+}
+
+#[tauri::command]
+pub fn respond_host_key(state: State<'_, AppState>, request_id: String, accept: bool) -> AppResult<()> {
+    state.host_key_prompts.respond(&request_id, accept)
 }
 
 #[tauri::command]
@@ -611,7 +616,11 @@ pub fn get_sync_settings() -> AppResult<SyncSettings> {
 }
 
 #[tauri::command]
-pub fn save_sync_settings(mut settings: SyncSettings) -> AppResult<()> {
+pub async fn save_sync_settings(
+    state: State<'_, AppState>,
+    mut settings: SyncSettings,
+) -> AppResult<()> {
+    let _guard = state.vault_lock.lock().await;
     sync::validate_provider_config(&settings.provider)?;
     let prev = vault::load_sync_settings()?;
 
@@ -1110,11 +1119,20 @@ async fn execute_sync_action(master_password: String, action: SyncAction) -> App
 }
 
 #[tauri::command]
-pub async fn sync_now(master_password: String) -> AppResult<SyncSummary> {
+pub async fn sync_now(
+    state: State<'_, AppState>,
+    master_password: String,
+) -> AppResult<SyncSummary> {
+    let _guard = state.vault_lock.lock().await;
     execute_sync_action(master_password, SyncAction::Merge).await
 }
 
 #[tauri::command]
-pub async fn run_sync_action(master_password: String, action: SyncAction) -> AppResult<SyncSummary> {
+pub async fn run_sync_action(
+    state: State<'_, AppState>,
+    master_password: String,
+    action: SyncAction,
+) -> AppResult<SyncSummary> {
+    let _guard = state.vault_lock.lock().await;
     execute_sync_action(master_password, action).await
 }

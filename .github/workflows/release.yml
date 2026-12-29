@@ -9,40 +9,53 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     permissions:
-      contents: write
+      contents: read
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: macos-latest
+          - key: macos-aarch64
+            platform: macos-latest
             args: --target aarch64-apple-darwin
-          - platform: macos-latest
+          - key: macos-x86_64
+            platform: macos-latest
             args: --target x86_64-apple-darwin
-          - platform: ubuntu-22.04
+          - key: linux-x86_64
+            platform: ubuntu-22.04
             args: ''
-          - platform: windows-latest
+          - key: windows-x86_64
+            platform: windows-latest
             args: ''
 
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 22
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@a15d269cd4658e1107c09f1fabf4cbd7bd1f308a # v4.4.0
         with:
-          version: 10
+          version: 10.33.0
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, toolchain specified explicitly
         with:
+          toolchain: stable
           targets: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - name: Install Linux system dependencies
@@ -60,13 +73,77 @@ jobs:
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build Tauri app
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build frontend and audit frontend dependencies
+        run: |
+          pnpm audit
+          pnpm build
+
+      - name: Run Rust tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Audit Rust dependencies
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          cd src-tauri
+          cargo audit
+
+      - name: Build Tauri bundles
+        # The local locked CLI is used instead of a third-party release action,
+        # and this build job never receives a write-capable GITHUB_TOKEN.
+        run: pnpm exec tauri build ${{ matrix.args }}
+
+      - name: Stage bundles
+        shell: bash
+        run: |
+          mkdir -p dist-release
+          while IFS= read -r -d '' file; do
+            cp "$file" "dist-release/$(basename "$file")"
+          done < <(find src-tauri/target -type f \( \
+            -path '*/release/bundle/dmg/*.dmg' -o \
+            -path '*/release/bundle/msi/*.msi' -o \
+            -path '*/release/bundle/nsis/*.exe' -o \
+            -path '*/release/bundle/deb/*.deb' -o \
+            -path '*/release/bundle/appimage/*.AppImage' \
+          \) -print0)
+          test "$(find dist-release -type f | wc -l)" -gt 0
+
+      - name: Upload bundles
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          tagName: v__VERSION__
-          releaseName: 'sshys v__VERSION__'
-          releaseBody: 'Cross-platform release for macOS (Apple Silicon & Intel), Windows, and Linux.'
-          releaseDraft: true
-          args: ${{ matrix.args }}
+          name: sshys-${{ matrix.key }}
+          path: dist-release/*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    timeout-minutes: 30
+    steps:
+      - name: Download bundles
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create draft release and upload assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" \
+              --draft \
+              --title "sshys $TAG" \
+              --notes "Cross-platform release for macOS (Apple Silicon & Intel), Windows, and Linux."
+          fi
+          (cd artifacts && find . -type f -print0 | sort -z | xargs -0 sha256sum) > SHA256SUMS.txt
+          find artifacts -type f -print0 | while IFS= read -r -d '' asset; do
+            gh release upload "$TAG" "$asset" --clobber
+          done
+          gh release upload "$TAG" SHA256SUMS.txt --clobber

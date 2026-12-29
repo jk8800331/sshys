@@ -19,6 +19,8 @@ pub fn run() {
     let state = AppState {
         sessions: Arc::new(SessionManager::default()),
         pending_import: Mutex::new(None),
+        host_key_prompts: Arc::new(ssh::HostKeyPrompts::default()),
+        vault_lock: tokio::sync::Mutex::new(()),
     };
 
     tauri::Builder::default()
@@ -39,13 +41,11 @@ pub fn run() {
             commands::preview_tabby_gitee_import,
             commands::commit_import,
             commands::cancel_import,
-            commands::import_ssh_config,
             commands::export_ssh_config,
             commands::get_default_tabby_config_path,
-            commands::import_tabby_config,
-            commands::import_tabby_from_gitee,
             commands::get_data_dir,
             commands::ssh_connect,
+            commands::respond_host_key,
             commands::ssh_write,
             commands::ssh_resize,
             commands::ssh_disconnect,

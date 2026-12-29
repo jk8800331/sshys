@@ -13,7 +13,7 @@ use russh::ChannelMsg;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -27,6 +27,7 @@ const BATCH_CMD_TIMEOUT: Duration = Duration::from_secs(30);
 const STATUS_CMD_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_EXEC_OUTPUT_BYTES: usize = 10 * 1024 * 1024;
 const SESSION_INPUT_BUFFER: usize = 256;
+const HOST_KEY_PROMPT_TIMEOUT: Duration = Duration::from_secs(90);
 
 fn known_hosts_lock() -> &'static std::sync::Mutex<()> {
     static LOCK: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
@@ -87,26 +88,125 @@ pub fn remove_known_host(hostname: &str, port: u16, proxy_jump: Option<&str>) ->
     save_known_hosts_to(&path, &map)
 }
 
-/// Verify server public key using TOFU (Trust On First Use) pinned in `~/.config/sshys/known_hosts.json`.
-/// Serialized with an in-process mutex and atomic fail-closed persistence.
-fn verify_tofu_host_key(target_key: &str, server_public_key: &russh::keys::PublicKey) -> AppResult<bool> {
-    let fp = server_public_key.fingerprint(HashAlg::Sha256).to_string();
-    let alg = server_public_key.algorithm().to_string();
-    let path = known_hosts_path()?;
-    verify_tofu_fingerprint_at(&path, target_key, &alg, &fp)
+#[derive(Default)]
+pub struct HostKeyPrompts {
+    pending: std::sync::Mutex<HashMap<String, oneshot::Sender<bool>>>,
 }
 
-fn verify_tofu_fingerprint_at(path: &Path, target_key: &str, alg: &str, fp: &str) -> AppResult<bool> {
+impl HostKeyPrompts {
+    fn register(&self) -> AppResult<(String, oneshot::Receiver<bool>)> {
+        let request_id = Uuid::new_v4().to_string();
+        let (sender, receiver) = oneshot::channel();
+        self.pending
+            .lock()
+            .map_err(|_| AppError::Ssh("主机指纹确认状态锁异常".into()))?
+            .insert(request_id.clone(), sender);
+        Ok((request_id, receiver))
+    }
+
+    fn cancel(&self, request_id: &str) {
+        if let Ok(mut guard) = self.pending.lock() {
+            guard.remove(request_id);
+        }
+    }
+
+    pub fn respond(&self, request_id: &str, accept: bool) -> AppResult<()> {
+        let sender = self
+            .pending
+            .lock()
+            .map_err(|_| AppError::Ssh("主机指纹确认状态锁异常".into()))?
+            .remove(request_id)
+            .ok_or_else(|| AppError::Ssh("主机指纹确认请求不存在或已超时".into()))?;
+        sender
+            .send(accept)
+            .map_err(|_| AppError::Ssh("主机指纹确认请求已结束".into()))
+    }
+}
+
+#[derive(Clone)]
+pub struct HostKeyPrompt {
+    app: AppHandle,
+    prompts: Arc<HostKeyPrompts>,
+}
+
+impl HostKeyPrompt {
+    pub fn new(app: AppHandle, prompts: Arc<HostKeyPrompts>) -> Self {
+        Self { app, prompts }
+    }
+
+    async fn confirm(
+        &self,
+        host_label: &str,
+        target_key: &str,
+        algorithm: &str,
+        fingerprint: &str,
+    ) -> AppResult<bool> {
+        let (request_id, receiver) = self.prompts.register()?;
+        let emitted = self.app.emit(
+            "ssh:host-key-request",
+            serde_json::json!({
+                "requestId": request_id,
+                "hostLabel": host_label,
+                "targetKey": target_key,
+                "algorithm": algorithm,
+                "fingerprint": fingerprint,
+            }),
+        );
+        if emitted.is_err() {
+            self.prompts.cancel(&request_id);
+            return Err(AppError::Ssh(
+                "无法发起主机指纹确认请求，已中止连接".into(),
+            ));
+        }
+        match timeout(HOST_KEY_PROMPT_TIMEOUT, receiver).await {
+            Ok(Ok(accept)) => Ok(accept),
+            Ok(Err(_)) => {
+                self.prompts.cancel(&request_id);
+                Err(AppError::Ssh("主机指纹确认请求已结束，连接中止".into()))
+            }
+            Err(_) => {
+                self.prompts.cancel(&request_id);
+                Err(AppError::Ssh(
+                    "主机指纹确认超时，连接已中止。请重新连接并核对服务器指纹".into(),
+                ))
+            }
+        }
+    }
+}
+
+enum KnownHostLookup {
+    Match,
+    Unknown,
+    Mismatch(KnownHostRecord),
+}
+
+fn host_key_mismatch_error(target_key: &str, existing: &KnownHostRecord, new_fp: &str) -> AppError {
+    AppError::Ssh(format!(
+        "主机 [{target_key}] 的 SSH 指纹已变化（疑似中间人攻击或服务器重装）！\n原指纹: {}\n新指纹: {new_fp}\n如确认是服务器重装，请先清除该主机旧指纹后再连接。",
+        existing.fingerprint_sha256
+    ))
+}
+
+fn lookup_known_host_at(path: &Path, target_key: &str, fp: &str) -> AppResult<KnownHostLookup> {
+    let _guard = known_hosts_lock()
+        .lock()
+        .map_err(|_| AppError::Ssh("known_hosts 锁异常".into()))?;
+    let map = load_known_hosts_from(path)?;
+    match map.get(target_key) {
+        Some(existing) if existing.fingerprint_sha256 == fp => Ok(KnownHostLookup::Match),
+        Some(existing) => Ok(KnownHostLookup::Mismatch(existing.clone())),
+        None => Ok(KnownHostLookup::Unknown),
+    }
+}
+
+fn pin_known_host_at(path: &Path, target_key: &str, alg: &str, fp: &str) -> AppResult<()> {
     let _guard = known_hosts_lock()
         .lock()
         .map_err(|_| AppError::Ssh("known_hosts 锁异常".into()))?;
     let mut map = load_known_hosts_from(path)?;
     match map.get(target_key) {
-        Some(existing) if existing.fingerprint_sha256 == fp => Ok(true),
-        Some(existing) => Err(AppError::Ssh(format!(
-            "主机 [{target_key}] 的 SSH 指纹已变化（疑似中间人攻击或服务器重装）！\n原指纹: {}\n新指纹: {fp}\n如确认是服务器重装，请先清除该主机旧指纹后再连接。",
-            existing.fingerprint_sha256
-        ))),
+        Some(existing) if existing.fingerprint_sha256 == fp => Ok(()),
+        Some(existing) => Err(host_key_mismatch_error(target_key, existing, fp)),
         None => {
             map.insert(
                 target_key.to_string(),
@@ -116,14 +216,48 @@ fn verify_tofu_fingerprint_at(path: &Path, target_key: &str, alg: &str, fp: &str
                     first_seen: Utc::now().to_rfc3339(),
                 },
             );
-            save_known_hosts_to(path, &map)?;
-            Ok(true)
+            save_known_hosts_to(path, &map)
         }
     }
 }
 
 pub struct ClientHandler {
     target_key: String,
+    host_label: String,
+    prompt: Option<HostKeyPrompt>,
+}
+
+impl ClientHandler {
+    async fn verify_server_key(&self, server_public_key: &russh::keys::PublicKey) -> AppResult<bool> {
+        let fp = server_public_key.fingerprint(HashAlg::Sha256).to_string();
+        let alg = server_public_key.algorithm().to_string();
+        let path = known_hosts_path()?;
+        match lookup_known_host_at(&path, &self.target_key, &fp)? {
+            KnownHostLookup::Match => Ok(true),
+            KnownHostLookup::Mismatch(existing) => {
+                Err(host_key_mismatch_error(&self.target_key, &existing, &fp))
+            }
+            KnownHostLookup::Unknown => {
+                let Some(prompt) = &self.prompt else {
+                    return Err(AppError::Ssh(format!(
+                        "主机 [{}] ({}) 尚未固定 SSH 指纹。为避免首次连接遭受中间人攻击，批量执行、状态采集和 SFTP 不会自动信任新主机；请先打开该主机的终端并确认指纹。",
+                        self.host_label, self.target_key
+                    )));
+                };
+                if !prompt
+                    .confirm(&self.host_label, &self.target_key, &alg, &fp)
+                    .await?
+                {
+                    return Err(AppError::Ssh(format!(
+                        "已拒绝信任主机 [{}] 的主机密钥，连接已中止",
+                        self.host_label
+                    )));
+                }
+                pin_known_host_at(&path, &self.target_key, &alg, &fp)?;
+                Ok(true)
+            }
+        }
+    }
 }
 
 impl client::Handler for ClientHandler {
@@ -134,9 +268,7 @@ impl client::Handler for ClientHandler {
         server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
         match server_public_key {
-            PublicKeyOrCertificate::PublicKey { key, .. } => {
-                verify_tofu_host_key(&self.target_key, key)
-            }
+            PublicKeyOrCertificate::PublicKey { key, .. } => self.verify_server_key(key).await,
             // This client has no configured SSH CA trust anchors. Accepting an
             // arbitrary host certificate here would silently bypass the TOFU pin.
             PublicKeyOrCertificate::Certificate(_) => Err(AppError::Ssh(
@@ -241,14 +373,29 @@ async fn authenticate(session: &mut Handle<ClientHandler>, host: &HostEntry) -> 
     }
 }
 
-pub async fn connect_host(host: &HostEntry, all_hosts: &[HostEntry]) -> AppResult<ConnectedSession> {
+pub async fn connect_host(
+    host: &HostEntry,
+    all_hosts: &[HostEntry],
+    prompt: Option<HostKeyPrompt>,
+) -> AppResult<ConnectedSession> {
     let cfg = ssh_config();
+    // Human host-key verification happens inside the handshake. Give the
+    // interactive path enough room for the prompt while keeping non-interactive
+    // operations (batch/status/SFTP) on the tight timeout.
+    let connect_timeout = if prompt.is_some() {
+        CONNECT_TIMEOUT + HOST_KEY_PROMPT_TIMEOUT + Duration::from_secs(5)
+    } else {
+        CONNECT_TIMEOUT
+    };
     let (mut session, jump_handle) = if let Some(jump_ref) = host.proxy_jump.as_deref().filter(|s| !s.trim().is_empty()) {
         let jump_host = all_hosts
             .iter()
             .find(|h| !h.deleted && (h.name == jump_ref || h.id == jump_ref))
             .ok_or_else(|| AppError::Ssh(format!("未找到跳板机配置: {jump_ref}")))?;
-        let jump_session = timeout(CONNECT_TIMEOUT, connect_direct(cfg.clone(), jump_host))
+        let jump_session = timeout(
+            connect_timeout,
+            connect_direct(cfg.clone(), jump_host, prompt.clone()),
+        )
             .await
             .map_err(|_| AppError::Ssh(format!("连接跳板机 [{}] 超时", jump_host.name)))??;
         let target_key = format_target_key(&host.hostname, host.port, Some(&jump_host.id));
@@ -265,8 +412,16 @@ pub async fn connect_host(host: &HostEntry, all_hosts: &[HostEntry]) -> AppResul
             }
         };
         let target_session = match timeout(
-            CONNECT_TIMEOUT,
-            client::connect_stream(cfg, stream, ClientHandler { target_key }),
+            connect_timeout,
+            client::connect_stream(
+                cfg,
+                stream,
+                ClientHandler {
+                    target_key,
+                    host_label: host.name.clone(),
+                    prompt: prompt.clone(),
+                },
+            ),
         )
         .await
         {
@@ -288,11 +443,15 @@ pub async fn connect_host(host: &HostEntry, all_hosts: &[HostEntry]) -> AppResul
     } else {
         let target_key = format_target_key(&host.hostname, host.port, None);
         let target_session = timeout(
-            CONNECT_TIMEOUT,
+            connect_timeout,
             client::connect(
                 cfg,
                 (host.hostname.as_str(), host.port),
-                ClientHandler { target_key },
+                ClientHandler {
+                    target_key,
+                    host_label: host.name.clone(),
+                    prompt: prompt.clone(),
+                },
             ),
         )
         .await
@@ -313,12 +472,20 @@ pub async fn connect_host(host: &HostEntry, all_hosts: &[HostEntry]) -> AppResul
     })
 }
 
-async fn connect_direct(cfg: Arc<client::Config>, host: &HostEntry) -> AppResult<Handle<ClientHandler>> {
+async fn connect_direct(
+    cfg: Arc<client::Config>,
+    host: &HostEntry,
+    prompt: Option<HostKeyPrompt>,
+) -> AppResult<Handle<ClientHandler>> {
     let target_key = format_target_key(&host.hostname, host.port, None);
     let mut session = client::connect(
         cfg,
         (host.hostname.as_str(), host.port),
-        ClientHandler { target_key },
+        ClientHandler {
+            target_key,
+            host_label: host.name.clone(),
+            prompt,
+        },
     )
     .await?;
     if let Err(e) = authenticate(&mut session, host).await {
@@ -337,8 +504,10 @@ pub async fn open_terminal_session(
     rows: u32,
     on_output: Channel<InvokeResponseBody>,
     manager: Arc<SessionManager>,
+    prompts: Arc<HostKeyPrompts>,
 ) -> AppResult<String> {
-    let connected = connect_host(&host, &all_hosts).await?;
+    let prompt = HostKeyPrompt::new(app.clone(), prompts);
+    let connected = connect_host(&host, &all_hosts, Some(prompt)).await?;
     let mut channel = match connected.handle.channel_open_session().await {
         Ok(ch) => ch,
         Err(e) => {
@@ -447,7 +616,7 @@ fn append_capped(dst: &mut Vec<u8>, src: &[u8], truncated: &mut bool) {
 }
 
 pub async fn exec_once(host: &HostEntry, all_hosts: &[HostEntry], command: &str, max_wait: Duration) -> AppResult<(u32, String, String)> {
-    let connected = connect_host(host, all_hosts).await?;
+    let connected = connect_host(host, all_hosts, None).await?;
     let mut channel = match connected.handle.channel_open_session().await {
         Ok(ch) => ch,
         Err(e) => {
@@ -673,7 +842,7 @@ mod tests {
         fs::write(&path, b"{ truncated json").unwrap();
 
         assert!(load_known_hosts_from(&path).is_err());
-        assert!(verify_tofu_fingerprint_at(&path, "host:22", "ssh-ed25519", "SHA256:abc").is_err());
+        assert!(lookup_known_host_at(&path, "host:22", "SHA256:abc").is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -683,9 +852,21 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("known_hosts.json");
 
-        assert!(verify_tofu_fingerprint_at(&path, "srv:22", "ssh-ed25519", "SHA256:aaa").unwrap());
-        assert!(verify_tofu_fingerprint_at(&path, "srv:22", "ssh-ed25519", "SHA256:aaa").unwrap());
-        assert!(verify_tofu_fingerprint_at(&path, "srv:22", "ssh-ed25519", "SHA256:bbb").is_err());
+        assert!(matches!(
+            lookup_known_host_at(&path, "srv:22", "SHA256:aaa").unwrap(),
+            KnownHostLookup::Unknown
+        ));
+        pin_known_host_at(&path, "srv:22", "ssh-ed25519", "SHA256:aaa").unwrap();
+        assert!(matches!(
+            lookup_known_host_at(&path, "srv:22", "SHA256:aaa").unwrap(),
+            KnownHostLookup::Match
+        ));
+        pin_known_host_at(&path, "srv:22", "ssh-ed25519", "SHA256:aaa").unwrap();
+        assert!(pin_known_host_at(&path, "srv:22", "ssh-ed25519", "SHA256:bbb").is_err());
+        assert!(matches!(
+            lookup_known_host_at(&path, "srv:22", "SHA256:aaa").unwrap(),
+            KnownHostLookup::Match
+        ));
         let _ = fs::remove_dir_all(&dir);
     }
 
