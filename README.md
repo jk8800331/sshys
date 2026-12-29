@@ -2,6 +2,45 @@
 
 轻量、跨平台（**macOS / Windows / Linux**）的现代 SSH 客户端，基于 **Tauri v2 + Vue 3 + TypeScript + Rust (`russh` / `russh-sftp`)** 构建。
 
+## 界面预览
+
+**终端主界面：分组管理、多标签会话与 WebGL 终端**
+
+[![终端主界面](docs/screenshots/terminal.png)](docs/screenshots/terminal.png)
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <b>批量并发执行</b><br/>
+      <a href="docs/screenshots/batch.png"><img src="docs/screenshots/batch.png" alt="批量并发执行" width="100%"/></a>
+    </td>
+    <td width="50%" align="center">
+      <b>状态监控（免 Agent）</b><br/>
+      <a href="docs/screenshots/status.png"><img src="docs/screenshots/status.png" alt="状态监控" width="100%"/></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <b>SFTP 文件管理</b><br/>
+      <a href="docs/screenshots/sftp.png"><img src="docs/screenshots/sftp.png" alt="SFTP 文件管理" width="100%"/></a>
+    </td>
+    <td width="50%" align="center">
+      <b>外观与主题（9 套配色）</b><br/>
+      <a href="docs/screenshots/appearance.png"><img src="docs/screenshots/appearance.png" alt="外观与主题" width="100%"/></a>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <b>多端加密同步（E2EE）</b><br/>
+      <a href="docs/screenshots/sync.png"><img src="docs/screenshots/sync.png" alt="多端加密同步" width="100%"/></a>
+    </td>
+    <td width="50%" align="center">
+      <b>配置导入（预览后写入）</b><br/>
+      <a href="docs/screenshots/import.png"><img src="docs/screenshots/import.png" alt="配置导入预览" width="100%"/></a>
+    </td>
+  </tr>
+</table>
+
 ## 核心功能
 
 - **主机与分组管理**：支持分组/平铺视图切换、分组折叠与展开、行内重命名分组、拖拽主机跨组移动、一键打开整组终端、实时搜索（别名 / IP / 分组 / 标签），以及侧边栏宽度拖拽调整与折叠。
@@ -108,6 +147,8 @@ pnpm audit
 │   │   └── vault.rs      # 本地存储、系统凭据库与身份摘要绑定
 │   ├── Cargo.toml
 │   └── tauri.conf.json
+├── docs/
+│   └── screenshots/      # README 界面预览截图
 ├── CHANGELOG.md
 ├── LICENSE
 ├── README.md
