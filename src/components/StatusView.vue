@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { Activity, RefreshCw, TerminalSquare } from 'lucide-vue-next'
 import { api } from '@/api/sshys'
+import { displayGroupName, t } from '@/i18n'
 import type { HostStatus, HostView } from '@/types'
 
 const props = defineProps<{
@@ -41,15 +42,15 @@ function pctColor(val?: number | null): string {
     <div class="head">
       <div class="title">
         <Activity :size="16" style="color: var(--accent)" />
-        <span>主机状态监控（无 Agent，通过 SSH 按需采集）</span>
+        <span>{{ t('status.title') }}</span>
       </div>
       <button class="btn btn-primary" :disabled="loading || !hosts.length" @click="refreshAll">
         <RefreshCw :size="14" :class="{ spin: loading }" />
-        {{ loading ? '采集中...' : '一键探测全部主机' }}
+        {{ loading ? t('status.loading') : t('status.probeAll') }}
       </button>
     </div>
 
-    <div v-if="!hosts.length" class="empty">请先添加 SSH 主机</div>
+    <div v-if="!hosts.length" class="empty">{{ t('status.noHosts') }}</div>
 
     <div v-else class="grid">
       <div v-for="h in hosts" :key="h.id" class="card">
@@ -67,11 +68,11 @@ function pctColor(val?: number | null): string {
                 "
               ></span>
               <strong>{{ h.name }}</strong>
-              <span class="badge">{{ h.group }}</span>
+              <span class="badge">{{ displayGroupName(h.group) }}</span>
             </div>
             <div class="card-sub mono">{{ h.username }}@{{ h.hostname }}:{{ h.port }}</div>
           </div>
-          <button class="btn-icon" title="打开终端" @click="emit('connect', h)">
+          <button class="btn-icon" :title="t('status.openTerminal')" @click="emit('connect', h)">
             <TerminalSquare :size="15" />
           </button>
         </div>
@@ -96,7 +97,7 @@ function pctColor(val?: number | null): string {
 
             <div class="metric">
               <div class="m-label">
-                <span>内存</span>
+                <span>{{ t('status.memory') }}</span>
                 <span class="mono">
                   {{ statuses[h.id].memUsedMb ?? '-' }}/{{ statuses[h.id].memTotalMb ?? '-' }} MB
                 </span>
@@ -114,7 +115,7 @@ function pctColor(val?: number | null): string {
 
             <div class="metric">
               <div class="m-label">
-                <span>磁盘 (/)</span>
+                <span>{{ t('status.disk') }}</span>
                 <span class="mono">
                   {{ statuses[h.id].diskUsed ?? '-' }} / {{ statuses[h.id].diskTotal ?? '-' }}
                 </span>
@@ -139,11 +140,11 @@ function pctColor(val?: number | null): string {
         </template>
 
         <div v-else-if="statuses[h.id] && !statuses[h.id].online" class="err-box">
-          {{ statuses[h.id].error || '连接失败' }}
+          {{ statuses[h.id].error || t('common.connectionFailed') }}
         </div>
 
         <div v-else class="idle-box">
-          点击右上角「一键探测全部主机」获取 CPU / 内存 / 磁盘 / 负载
+          {{ t('status.idleHint') }}
         </div>
       </div>
     </div>

@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { confirm } from '@tauri-apps/plugin-dialog'
 import {
   Activity,
   AlertTriangle,
@@ -9,29 +11,43 @@ import {
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
+  Clock,
   Cloud,
+  Copy,
   FileCode2,
   FolderSync,
   FolderTree,
   Info,
   KeyRound,
+  Languages,
   Layers,
   List,
   Lock,
+  Minus,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   Search,
   Server,
+  Square,
   TerminalSquare,
   Trash2,
   X,
   XCircle,
 } from 'lucide-vue-next'
 import { api } from '@/api/sshys'
-import { activeTheme, initAppearance, THEMES, type TerminalThemeChoice } from '@/theme/themes'
+import { DEFAULT_GROUP_NAME, displayGroupName, locale, t, toggleLocale } from '@/i18n'
+import {
+  activeTheme,
+  appearance,
+  initAppearance,
+  THEMES,
+  type TerminalThemeChoice,
+} from '@/theme/themes'
 import type {
   HostUpsertInput,
   HostView,
@@ -73,9 +89,62 @@ interface HostListPrefs {
 }
 
 const HOST_PREFS_KEY = 'sshys:hostListPrefs'
+const SAVED_TABS_KEY = 'sshys:sessionTabs'
+const RECENT_HOSTS_KEY = 'sshys:recentHosts'
+const MAX_RECENT_HOSTS = 10
 const DEFAULT_SIDEBAR_WIDTH = 268
 const MIN_SIDEBAR_WIDTH = 200
 const MAX_SIDEBAR_WIDTH = 480
+
+interface SavedTabItem {
+  hostId: string
+  title: string
+  terminalTheme?: string | null
+  pinned?: boolean
+}
+
+interface SavedTabsState {
+  tabs: SavedTabItem[]
+  activeIndex: number
+}
+
+interface RecentHostItem {
+  hostId: string
+  lastUsedAt: number
+}
+
+function loadRecentHosts(): RecentHostItem[] {
+  try {
+    const raw = localStorage.getItem(RECENT_HOSTS_KEY)
+    if (!raw) return []
+    const parsed = JSON.parse(raw)
+    if (!Array.isArray(parsed)) return []
+    return parsed
+      .filter((x): x is RecentHostItem => x && typeof x.hostId === 'string' && typeof x.lastUsedAt === 'number')
+      .slice(0, MAX_RECENT_HOSTS)
+  } catch {
+    return []
+  }
+}
+
+function loadSavedTabsState(): SavedTabsState | null {
+  try {
+    const raw = localStorage.getItem(SAVED_TABS_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<SavedTabsState>
+    if (!Array.isArray(parsed.tabs)) return null
+    const valid = parsed.tabs.filter(
+      (x): x is SavedTabItem => x && typeof x.hostId === 'string' && typeof x.title === 'string'
+    )
+    const activeIndex =
+      typeof parsed.activeIndex === 'number' && Number.isInteger(parsed.activeIndex)
+        ? parsed.activeIndex
+        : 0
+    return { tabs: valid, activeIndex }
+  } catch {
+    return null
+  }
+}
 
 function clampSidebarWidth(w: number): number {
   const maxByViewport =
@@ -268,39 +337,254 @@ async function reload() {
       selectedHostId.value = hosts.value[0].id
     }
   } catch (e) {
-    notify(`加载主机列表失败：${String(e)}`, 'error')
+    notify(t('app.loadHostsFailed', { error: String(e) }), 'error')
   }
 }
 
 let unlistenHostKey: UnlistenFn | null = null
+let unlistenTrayConnect: UnlistenFn | null = null
+let unlistenWindowResize: UnlistenFn | null = null
+const appWindow = getCurrentWindow()
+const isWindowMaximized = ref(false)
+const tabsRestored = ref(false)
+const recentHosts = ref<RecentHostItem[]>(loadRecentHosts())
+const recentCollapsed = ref(false)
+
+const recentHostEntries = computed(() => {
+  const byId = new Map(hosts.value.map((h) => [h.id, h]))
+  const out: HostView[] = []
+  for (const item of recentHosts.value) {
+    const h = byId.get(item.hostId)
+    if (h) out.push(h)
+  }
+  return out
+})
+
+function saveRecentHosts() {
+  try {
+    localStorage.setItem(RECENT_HOSTS_KEY, JSON.stringify(recentHosts.value.slice(0, MAX_RECENT_HOSTS)))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function recordRecentHost(hostId: string) {
+  const next = recentHosts.value.filter((x) => x.hostId !== hostId)
+  next.unshift({ hostId, lastUsedAt: Date.now() })
+  recentHosts.value = next.slice(0, MAX_RECENT_HOSTS)
+  saveRecentHosts()
+}
+
+async function clearRecentHosts() {
+  if (!recentHostEntries.value.length) return
+  if (!(await confirm(t('sidebar.recentClearConfirm')))) return
+  recentHosts.value = []
+  saveRecentHosts()
+}
+
+function saveSessionTabs() {
+  try {
+    const activeIndex = tabs.value.findIndex((x) => x.tabId === activeTabId.value)
+    const payload: SavedTabsState = {
+      tabs: tabs.value.map((x) => ({
+        hostId: x.hostId,
+        title: x.title,
+        terminalTheme: x.terminalTheme ?? null,
+        pinned: Boolean(x.pinned),
+      })),
+      activeIndex: activeIndex >= 0 ? activeIndex : 0,
+    }
+    localStorage.setItem(SAVED_TABS_KEY, JSON.stringify(payload))
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function restoreSessionTabs() {
+  if (tabsRestored.value) return
+  const saved = loadSavedTabsState()
+  if (saved && saved.tabs.length > 0 && hosts.value.length > 0) {
+    const byId = new Map(hosts.value.map((h) => [h.id, h]))
+    const restored: TerminalTab[] = []
+    let mappedActiveIndex = 0
+    saved.tabs.forEach((item, rawIdx) => {
+      const host = byId.get(item.hostId)
+      if (!host) return
+      if (rawIdx === saved.activeIndex) {
+        mappedActiveIndex = restored.length
+      }
+      const tabId = `${host.id}-${Date.now()}-${restored.length}-${Math.random().toString(36).slice(2, 6)}`
+      restored.push({
+        tabId,
+        hostId: host.id,
+        title: item.title.trim() || host.name,
+        subtitle: `${host.username}@${host.hostname}:${host.port}`,
+        sessionId: null,
+        terminalTheme: host.terminalTheme ?? item.terminalTheme ?? null,
+        status: 'closed',
+        lazyConnect: true,
+        pinned: Boolean(item.pinned),
+      })
+    })
+    if (restored.length > 0) {
+      const activeIdx = Math.min(Math.max(0, mappedActiveIndex), restored.length - 1)
+      const activeTab = restored[activeIdx]
+      activeTab.lazyConnect = false
+      activeTab.status = 'connecting'
+      // Keep pinned tabs grouped on the left
+      tabs.value = [
+        ...restored.filter((x) => x.pinned),
+        ...restored.filter((x) => !x.pinned),
+      ]
+      activeTabId.value = activeTab.tabId
+      activeView.value = 'terminal'
+    }
+  }
+  tabsRestored.value = true
+}
+
+function syncTrayRecent() {
+  const items = recentHostEntries.value.slice(0, 5).map((h) => ({
+    id: h.id,
+    label: h.name,
+  }))
+  void api
+    .updateTrayRecent(
+      {
+        show: t('tray.show'),
+        recent: t('tray.recent'),
+        empty: t('tray.empty'),
+        quit: t('tray.quit'),
+      },
+      items
+    )
+    .catch(() => {})
+}
+
+watch(
+  [tabs, activeTabId],
+  () => {
+    if (!tabsRestored.value) return
+    saveSessionTabs()
+  },
+  { deep: true }
+)
+
+watch(
+  () => appearance.closeToTray,
+  (enabled) => {
+    void api.setCloseToTray(enabled).catch(() => {})
+  }
+)
+
+watch([recentHostEntries, locale], () => {
+  syncTrayRecent()
+})
+
+async function minimizeWindow() {
+  await appWindow.minimize().catch(() => {})
+}
+
+async function toggleMaximizeWindow() {
+  await appWindow.toggleMaximize().catch(() => {})
+  isWindowMaximized.value = await appWindow.isMaximized().catch(() => isWindowMaximized.value)
+}
+
+async function closeWindow() {
+  await appWindow.close().catch(() => {})
+}
+
+function onGlobalContextMenu(e: MouseEvent) {
+  const target = e.target as HTMLElement | null
+  if (target?.closest('input, textarea, [contenteditable="true"]')) return
+  e.preventDefault()
+}
+
+function onGlobalPointerDown(e: MouseEvent) {
+  if (!tabMenu.value) return
+  const target = e.target as HTMLElement | null
+  if (!target?.closest('.tab-context-menu')) {
+    closeTabMenu()
+  }
+}
+
+function onGlobalKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && tabMenu.value) {
+    closeTabMenu()
+  }
+}
+
+function onWindowBlur() {
+  closeTabMenu()
+}
 
 onMounted(async () => {
   window.addEventListener('resize', onWindowResize)
+  window.addEventListener('resize', closeTabMenu)
+  window.addEventListener('blur', onWindowBlur)
+  window.addEventListener('contextmenu', onGlobalContextMenu)
+  window.addEventListener('pointerdown', onGlobalPointerDown)
+  window.addEventListener('keydown', onGlobalKeydown)
   try {
-    unlistenHostKey = await listen<HostKeyRequestPayload>('ssh:host-key-request', (event) => {
+    isWindowMaximized.value = await appWindow.isMaximized()
+    unlistenWindowResize = await appWindow.onResized(async () => {
+      isWindowMaximized.value = await appWindow.isMaximized().catch(() => false)
+    })
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+  try {
+    unlistenHostKey = await listen<HostKeyRequestPayload>('ssh:host-key-request', async (event) => {
       const payload = event.payload
-      const accepted = window.confirm(
-        `首次连接到主机「${payload.hostLabel}」(${payload.targetKey})。\n\n` +
-          `服务器 SSH 主机密钥指纹（${payload.algorithm}）：\n${payload.fingerprint}\n\n` +
-          '请通过可信渠道核对指纹。仅在确认指纹正确后选择“确定”，否则选择“取消”。\n\n' +
-          '是否信任该主机并继续连接？'
-      )
+      let accepted = false
+      try {
+        accepted = await confirm(
+          t('app.hostKeyConfirm', {
+            label: payload.hostLabel,
+            target: payload.targetKey,
+            algorithm: payload.algorithm,
+            fingerprint: payload.fingerprint,
+          })
+        )
+      } catch (e) {
+        notify(t('app.hostKeyRespondFailed', { error: String(e) }), 'error')
+      }
       void api.respondHostKey(payload.requestId, accepted).catch((e) => {
-        notify(`主机指纹确认失败：${String(e)}`, 'error')
+        notify(t('app.hostKeyRespondFailed', { error: String(e) }), 'error')
       })
     })
   } catch (e) {
-    notify(`监听主机指纹确认请求失败：${String(e)}`, 'error')
+    notify(t('app.hostKeyListenFailed', { error: String(e) }), 'error')
   }
+  try {
+    unlistenTrayConnect = await listen<string>('tray:connect-host', (event) => {
+      const host = hosts.value.find((h) => h.id === event.payload)
+      if (host) connectHost(host)
+    })
+  } catch {
+    // Ignore outside Tauri runtime
+  }
+  void api.setCloseToTray(appearance.closeToTray).catch(() => {})
   await reload()
+  restoreSessionTabs()
+  syncTrayRecent()
   dataDir.value = await api.getDataDir().catch(() => '')
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onWindowResize)
+  window.removeEventListener('resize', closeTabMenu)
+  window.removeEventListener('blur', onWindowBlur)
+  window.removeEventListener('contextmenu', onGlobalContextMenu)
+  window.removeEventListener('pointerdown', onGlobalPointerDown)
+  window.removeEventListener('keydown', onGlobalKeydown)
   stopSidebarResize()
   unlistenHostKey?.()
   unlistenHostKey = null
+  unlistenTrayConnect?.()
+  unlistenTrayConnect = null
+  unlistenWindowResize?.()
+  unlistenWindowResize = null
 })
 
 const isSearching = computed(() => search.value.trim().length > 0)
@@ -319,7 +603,7 @@ const filteredHosts = computed(() => {
 const groupedHosts = computed(() => {
   const map = new Map<string, HostView[]>()
   for (const h of filteredHosts.value) {
-    const g = h.group?.trim() || '默认分组'
+    const g = h.group?.trim() || DEFAULT_GROUP_NAME
     if (!map.has(g)) map.set(g, [])
     map.get(g)!.push(h)
   }
@@ -384,7 +668,7 @@ async function handleSaveHost(payload: HostUpsertInput) {
     showHostModal.value = false
     hostModalDefaultGroup.value = null
     // Make sure target group is expanded so user sees the saved host
-    const targetGroup = payload.group.trim() || '默认分组'
+    const targetGroup = payload.group.trim() || DEFAULT_GROUP_NAME
     if (collapsedGroups.value.has(targetGroup)) {
       const next = new Set(collapsedGroups.value)
       next.delete(targetGroup)
@@ -392,21 +676,21 @@ async function handleSaveHost(payload: HostUpsertInput) {
       saveHostListPrefs()
     }
     await reload()
-    notify(`已保存主机「${payload.name}」`, 'success')
+    notify(t('app.hostSaved', { name: payload.name }), 'success')
   } catch (e) {
-    notify(`保存主机失败：${String(e)}`, 'error')
+    notify(t('app.hostSaveFailed', { error: String(e) }), 'error')
   }
 }
 
 async function handleDeleteHost(host: HostView) {
-  if (!window.confirm(`确认删除主机「${host.name}」？`)) return
+  if (!(await confirm(t('app.hostDeleteConfirm', { name: host.name })))) return
   try {
     await api.deleteHost(host.id)
     if (selectedHostId.value === host.id) selectedHostId.value = null
     await reload()
-    notify(`已删除主机「${host.name}」`, 'success')
+    notify(t('app.hostDeleted', { name: host.name }), 'success')
   } catch (e) {
-    notify(`删除主机失败：${String(e)}`, 'error')
+    notify(t('app.hostDeleteFailed', { error: String(e) }), 'error')
   }
 }
 
@@ -428,7 +712,7 @@ async function commitRenameGroup(oldGroup: string) {
   const nextName = renameInput.value.trim()
   cancelRenameGroup()
   if (!nextName) {
-    notify('分组名称不能为空', 'warning')
+    notify(t('app.groupNameEmpty'), 'warning')
     return
   }
   if (nextName === oldGroup) return
@@ -442,9 +726,16 @@ async function commitRenameGroup(oldGroup: string) {
       saveHostListPrefs()
     }
     await reload()
-    notify(`已将分组「${oldGroup}」重命名为「${nextName}」（更新 ${count} 台主机）`, 'success')
+    notify(
+      t('app.groupRenamed', {
+        oldGroup: displayGroupName(oldGroup),
+        newGroup: displayGroupName(nextName),
+        count,
+      }),
+      'success'
+    )
   } catch (e) {
-    notify(`重命名分组失败：${String(e)}`, 'error')
+    notify(t('app.groupRenameFailed', { error: String(e) }), 'error')
   }
 }
 
@@ -464,7 +755,7 @@ function onHostDragEnd() {
 function onGroupDragOver(e: DragEvent, group: string) {
   if (!draggingHostId.value) return
   const h = hosts.value.find((x) => x.id === draggingHostId.value)
-  const srcGroup = h ? (h.group?.trim() || '默认分组') : ''
+  const srcGroup = h ? (h.group?.trim() || DEFAULT_GROUP_NAME) : ''
   if (srcGroup === group) return
   e.preventDefault()
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
@@ -486,7 +777,7 @@ async function onGroupDrop(e: DragEvent, targetGroup: string) {
   if (!hostId) return
   const host = hosts.value.find((x) => x.id === hostId)
   if (!host) return
-  const srcGroup = host.group?.trim() || '默认分组'
+  const srcGroup = host.group?.trim() || DEFAULT_GROUP_NAME
   if (srcGroup === targetGroup) return
   try {
     await api.moveHostToGroup(host.id, targetGroup)
@@ -497,14 +788,15 @@ async function onGroupDrop(e: DragEvent, targetGroup: string) {
       saveHostListPrefs()
     }
     await reload()
-    notify(`已将「${host.name}」移至分组「${targetGroup}」`, 'success')
+    notify(t('app.hostMovedToGroup', { name: host.name, group: displayGroupName(targetGroup) }), 'success')
   } catch (e) {
-    notify(`移动分组失败：${String(e)}`, 'error')
+    notify(t('app.hostMoveFailed', { error: String(e) }), 'error')
   }
 }
 
 function connectHost(host: HostView) {
   selectedHostId.value = host.id
+  recordRecentHost(host.id)
   const tabId = `${host.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
   tabs.value.push({
     tabId,
@@ -519,15 +811,16 @@ function connectHost(host: HostView) {
   activeView.value = 'terminal'
 }
 
-function connectGroup(group: string, list: HostView[]) {
+async function connectGroup(group: string, list: HostView[]) {
   if (!list.length) return
-  if (list.length > 3 && !window.confirm(`确认同时打开分组「${group}」中的 ${list.length} 台主机终端？`)) {
+  const groupLabel = displayGroupName(group)
+  if (list.length > 3 && !(await confirm(t('app.groupConnectConfirm', { group: groupLabel, count: list.length })))) {
     return
   }
   for (const h of list) {
     connectHost(h)
   }
-  notify(`已打开分组「${group}」的 ${list.length} 个终端会话`, 'info')
+  notify(t('app.groupConnected', { group: groupLabel, count: list.length }), 'info')
 }
 
 async function handleSynced(summary: SyncSummary) {
@@ -538,16 +831,20 @@ async function handleSynced(summary: SyncSummary) {
 async function handleImported(res: ImportResult) {
   await reload()
   const parts: string[] = []
-  if (res.imported > 0) parts.push(`新增 ${res.imported} 台`)
-  if (res.updated > 0) parts.push(`覆盖更新 ${res.updated} 台`)
-  if (res.removedExisting > 0) parts.push(`移除现有 ${res.removedExisting} 台`)
-  if (res.skippedExisting > 0) parts.push(`跳过重复 ${res.skippedExisting} 台`)
+  if (res.imported > 0) parts.push(t('app.importPartAdded', { count: res.imported }))
+  if (res.updated > 0) parts.push(t('app.importPartUpdated', { count: res.updated }))
+  if (res.removedExisting > 0) parts.push(t('app.importPartRemoved', { count: res.removedExisting }))
+  if (res.skippedExisting > 0) parts.push(t('app.importPartSkipped', { count: res.skippedExisting }))
 
   const totalChanged = res.imported + res.updated + res.removedExisting
+  const joined = parts.join(t('app.listSep'))
   if (totalChanged > 0) {
-    notify(`导入成功：${parts.join('，')}`, 'success')
+    notify(t('app.importSuccess', { parts: joined }), 'success')
   } else {
-    notify(`导入完成：未写入新变更${parts.length ? `（${parts.join('，')}）` : ''}`, 'warning')
+    notify(
+      parts.length ? t('app.importNoChangesWithParts', { parts: joined }) : t('app.importNoChanges'),
+      'warning'
+    )
   }
 }
 
@@ -557,23 +854,212 @@ async function handleSaveHostTheme(hostId: string, themeId: TerminalThemeChoice)
     const updated = await api.setHostTheme(hostId, next)
     const h = hosts.value.find((x) => x.id === hostId)
     if (h) h.terminalTheme = updated.terminalTheme ?? null
-    for (const t of tabs.value) {
-      if (t.hostId === hostId) t.terminalTheme = updated.terminalTheme ?? null
+    for (const tab of tabs.value) {
+      if (tab.hostId === hostId) tab.terminalTheme = updated.terminalTheme ?? null
     }
-    const label = next ? THEMES.find((x) => x.id === next)?.name ?? next : '跟随全局'
-    notify(`已保存 [${updated.name}] 专属配色：${label}`, 'success')
+    const label = next ? THEMES.find((x) => x.id === next)?.name ?? next : t('common.followGlobal')
+    notify(t('app.hostThemeSaved', { name: updated.name, theme: label }), 'success')
   } catch (e) {
-    notify(`保存终端配色失败：${String(e)}`, 'error')
+    notify(t('app.hostThemeSaveFailed', { error: String(e) }), 'error')
   }
+}
+
+// Keep TerminalPane DOM order stable when user reorders tabs so xterm instances are never reparented
+const stablePaneTabs = computed(() =>
+  [...tabs.value].sort((a, b) => a.tabId.localeCompare(b.tabId))
+)
+
+const tabMenu = ref<{ tabId: string; x: number; y: number } | null>(null)
+const renamingTabId = ref<string | null>(null)
+const renameTabInput = ref('')
+let tabRenameInputEl: HTMLInputElement | null = null
+
+function setTabRenameInput(el: unknown) {
+  tabRenameInputEl = el instanceof HTMLInputElement ? el : null
+}
+
+const draggingTabId = ref<string | null>(null)
+const dragOverTabId = ref<string | null>(null)
+const dragDropSide = ref<'left' | 'right'>('left')
+
+const tabMenuIndex = computed(() =>
+  tabMenu.value ? tabs.value.findIndex((x) => x.tabId === tabMenu.value?.tabId) : -1
+)
+
+const tabMenuTab = computed(() =>
+  tabMenu.value ? tabs.value.find((x) => x.tabId === tabMenu.value?.tabId) ?? null : null
+)
+
+function openTabMenu(e: MouseEvent, tab: TerminalTab) {
+  const menuW = 176
+  const menuH = 264
+  const x = Math.min(Math.max(6, e.clientX), Math.max(6, window.innerWidth - menuW - 6))
+  const y = Math.min(Math.max(6, e.clientY), Math.max(6, window.innerHeight - menuH - 6))
+  tabMenu.value = { tabId: tab.tabId, x, y }
+}
+
+function togglePinTab(tabId: string) {
+  const idx = tabs.value.findIndex((x) => x.tabId === tabId)
+  if (idx === -1) return
+  closeTabMenu()
+  const [tab] = tabs.value.splice(idx, 1)
+  tab.pinned = !tab.pinned
+  const pinnedCount = tabs.value.filter((x) => x.pinned).length
+  // Pinning appends to pinned group; unpinning prepends to unpinned group
+  tabs.value.splice(pinnedCount, 0, tab)
+}
+
+function closeTabMenu() {
+  tabMenu.value = null
+}
+
+async function startRenameTab(tabId: string) {
+  const tab = tabs.value.find((x) => x.tabId === tabId)
+  if (!tab) return
+  closeTabMenu()
+  activeTabId.value = tabId
+  renamingTabId.value = tabId
+  renameTabInput.value = tab.title
+  await nextTick()
+  tabRenameInputEl?.focus()
+  tabRenameInputEl?.select()
+}
+
+function cancelRenameTab() {
+  renamingTabId.value = null
+  renameTabInput.value = ''
+}
+
+function commitRenameTab(tabId: string) {
+  if (renamingTabId.value !== tabId) return
+  const nextTitle = renameTabInput.value.trim()
+  cancelRenameTab()
+  if (!nextTitle) return
+  const tab = tabs.value.find((x) => x.tabId === tabId)
+  if (tab) tab.title = nextTitle
+}
+
+function duplicateTab(tabId: string) {
+  const idx = tabs.value.findIndex((x) => x.tabId === tabId)
+  if (idx === -1) return
+  const source = tabs.value[idx]
+  closeTabMenu()
+  const nextTabId = `${source.hostId}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const host = hosts.value.find((h) => h.id === source.hostId)
+  recordRecentHost(source.hostId)
+  const insertAt = source.pinned
+    ? tabs.value.filter((x) => x.pinned).length
+    : idx + 1
+  tabs.value.splice(insertAt, 0, {
+    tabId: nextTabId,
+    hostId: source.hostId,
+    title: host?.name ?? source.title,
+    subtitle: host ? `${host.username}@${host.hostname}:${host.port}` : source.subtitle,
+    sessionId: null,
+    terminalTheme: host?.terminalTheme ?? source.terminalTheme ?? null,
+    status: 'connecting',
+    pinned: false,
+  })
+  activeTabId.value = nextTabId
+  activeView.value = 'terminal'
 }
 
 function closeTab(tabId: string) {
   const idx = tabs.value.findIndex((t) => t.tabId === tabId)
-  if (idx === -1) return
+  if (idx === -1 || tabs.value[idx].pinned) return
+  if (tabMenu.value?.tabId === tabId) closeTabMenu()
+  if (renamingTabId.value === tabId) cancelRenameTab()
   tabs.value.splice(idx, 1)
   if (activeTabId.value === tabId) {
     activeTabId.value = tabs.value[Math.max(0, idx - 1)]?.tabId ?? null
   }
+}
+
+function closeOtherTabs(tabId: string) {
+  closeTabMenu()
+  cancelRenameTab()
+  const keep = tabs.value.find((x) => x.tabId === tabId)
+  if (!keep) return
+  tabs.value = tabs.value.filter((x) => x.tabId === tabId || x.pinned)
+  if (!tabs.value.some((x) => x.tabId === activeTabId.value)) {
+    activeTabId.value = keep.tabId
+  }
+}
+
+function closeRightTabs(tabId: string) {
+  closeTabMenu()
+  cancelRenameTab()
+  const idx = tabs.value.findIndex((x) => x.tabId === tabId)
+  if (idx === -1 || idx >= tabs.value.length - 1) return
+  tabs.value = tabs.value.filter((x, i) => i <= idx || x.pinned)
+  if (activeTabId.value && !tabs.value.some((x) => x.tabId === activeTabId.value)) {
+    activeTabId.value = tabId
+  }
+}
+
+function closeAllTabs() {
+  closeTabMenu()
+  cancelRenameTab()
+  tabs.value = tabs.value.filter((x) => x.pinned)
+  if (activeTabId.value && !tabs.value.some((x) => x.tabId === activeTabId.value)) {
+    activeTabId.value = tabs.value[tabs.value.length - 1]?.tabId ?? null
+  }
+}
+
+function onTabDragStart(e: DragEvent, tab: TerminalTab) {
+  if (renamingTabId.value === tab.tabId) {
+    e.preventDefault()
+    return
+  }
+  closeTabMenu()
+  draggingTabId.value = tab.tabId
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', tab.tabId)
+  }
+}
+
+function onTabDragOver(e: DragEvent, targetTab: TerminalTab) {
+  if (!draggingTabId.value || draggingTabId.value === targetTab.tabId) return
+  const srcTab = tabs.value.find((x) => x.tabId === draggingTabId.value)
+  if (!srcTab || Boolean(srcTab.pinned) !== Boolean(targetTab.pinned)) return
+  e.preventDefault()
+  if (e.dataTransfer) e.dataTransfer.dropEffect = 'move'
+  const el = e.currentTarget as HTMLElement | null
+  if (!el) return
+  const rect = el.getBoundingClientRect()
+  dragOverTabId.value = targetTab.tabId
+  dragDropSide.value = e.clientX < rect.left + rect.width / 2 ? 'left' : 'right'
+}
+
+function onTabDragLeave(e: DragEvent, targetTab: TerminalTab) {
+  const current = e.currentTarget as HTMLElement | null
+  const related = e.relatedTarget as Node | null
+  if (current && related && current.contains(related)) return
+  if (dragOverTabId.value === targetTab.tabId) {
+    dragOverTabId.value = null
+  }
+}
+
+function onTabDrop(e: DragEvent, targetTab: TerminalTab) {
+  const sourceId = draggingTabId.value
+  const side = dragDropSide.value
+  onTabDragEnd()
+  if (!sourceId || sourceId === targetTab.tabId) return
+  e.preventDefault()
+  const fromIdx = tabs.value.findIndex((x) => x.tabId === sourceId)
+  const targetIdx = tabs.value.findIndex((x) => x.tabId === targetTab.tabId)
+  if (fromIdx === -1 || targetIdx === -1) return
+  if (Boolean(tabs.value[fromIdx].pinned) !== Boolean(tabs.value[targetIdx].pinned)) return
+  const [moved] = tabs.value.splice(fromIdx, 1)
+  let insertIdx = targetIdx + (side === 'right' ? 1 : 0)
+  if (fromIdx < insertIdx) insertIdx -= 1
+  tabs.value.splice(insertIdx, 0, moved)
+}
+
+function onTabDragEnd() {
+  draggingTabId.value = null
+  dragOverTabId.value = null
 }
 
 function patchTab(tabId: string, patch: Partial<TerminalTab>) {
@@ -592,7 +1078,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
         <AlertTriangle v-else-if="toast.type === 'warning'" :size="16" class="toast-ico" />
         <Info v-else :size="16" class="toast-ico" />
         <span class="toast-text">{{ toast.text }}</span>
-        <button class="toast-close" title="关闭提示" @click="dismissToast">
+        <button class="toast-close" :title="t('toast.close')" @click="dismissToast">
           <X :size="13" />
         </button>
       </div>
@@ -604,32 +1090,32 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
       class="sidebar"
       :style="{ width: `${effectiveSidebarWidth}px` }"
     >
-      <div class="brand">
-        <div class="brand-mark">
-          <span class="chev">&gt;</span><span class="under">_</span>
+      <div class="brand" data-tauri-drag-region>
+        <div class="brand-mark" data-tauri-drag-region>
+          <span class="chev" data-tauri-drag-region>&gt;</span><span class="under" data-tauri-drag-region>_</span>
         </div>
-        <div class="brand-text">
-          <strong>sshys</strong>
-          <span>{{ hosts.length }} 台主机 · {{ groupedHosts.length }} 组</span>
+        <div class="brand-text" data-tauri-drag-region>
+          <strong data-tauri-drag-region>sshys</strong>
+          <span data-tauri-drag-region>{{ t('sidebar.stats', { hosts: hosts.length, groups: groupedHosts.length }) }}</span>
         </div>
-        <button class="btn-icon" title="新增主机" @click="openAddHost()">
+        <button class="btn-icon" :title="t('sidebar.addHost')" @click="openAddHost()">
           <Plus :size="16" />
         </button>
       </div>
 
       <div class="search-box">
         <Search :size="14" class="search-icon" />
-        <input v-model="search" placeholder="搜索别名 / IP / 分组 / 标签" />
-        <button v-if="search" class="search-clear" title="清除搜索" @click="search = ''">
+        <input v-model="search" :placeholder="t('sidebar.searchPlaceholder')" />
+        <button v-if="search" class="search-clear" :title="t('sidebar.clearSearch')" @click="search = ''">
           <X :size="13" />
         </button>
       </div>
 
       <div v-if="hosts.length" class="host-toolbar">
         <span class="toolbar-info">
-          <template v-if="isSearching">匹配 {{ filteredHosts.length }} 台</template>
-          <template v-else-if="hostViewMode === 'grouped'">{{ groupedHosts.length }} 个分组</template>
-          <template v-else>平铺视图</template>
+          <template v-if="isSearching">{{ t('sidebar.matchedCount', { count: filteredHosts.length }) }}</template>
+          <template v-else-if="hostViewMode === 'grouped'">{{ t('sidebar.groupCount', { count: groupedHosts.length }) }}</template>
+          <template v-else>{{ t('sidebar.flatView') }}</template>
         </span>
         <div class="toolbar-actions">
           <button
@@ -638,10 +1124,10 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
             :disabled="isSearching"
             :title="
               isSearching
-                ? '搜索时自动展开匹配分组'
+                ? t('sidebar.expandAllDisabled')
                 : allGroupsCollapsed
-                  ? '全部展开分组'
-                  : '全部折叠分组'
+                  ? t('sidebar.expandAll')
+                  : t('sidebar.collapseAll')
             "
             @click="toggleAllGroups"
           >
@@ -650,7 +1136,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
           </button>
           <button
             class="btn-icon tool-btn"
-            :title="hostViewMode === 'grouped' ? '切换为平铺列表' : '切换为分组视图'"
+            :title="hostViewMode === 'grouped' ? t('sidebar.switchToFlat') : t('sidebar.switchToGrouped')"
             @click="toggleHostViewMode"
           >
             <List v-if="hostViewMode === 'grouped'" :size="14" />
@@ -660,6 +1146,42 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
       </div>
 
       <div class="host-scroll">
+        <!-- Recent hosts -->
+        <div v-if="!isSearching && recentHostEntries.length" class="recent-section">
+          <div class="group-header recent-header" @click="recentCollapsed = !recentCollapsed">
+            <ChevronRight
+              :size="13"
+              class="group-chevron"
+              :class="{ expanded: !recentCollapsed }"
+            />
+            <Clock :size="12" class="recent-ico" />
+            <span class="group-name">{{ t('sidebar.recentTitle') }}</span>
+            <span class="group-count">{{ recentHostEntries.length }}</span>
+            <div class="group-actions" @click.stop>
+              <button
+                class="btn-icon mini-btn"
+                :title="t('sidebar.recentClear')"
+                @click="clearRecentHosts"
+              >
+                <Trash2 :size="11" />
+              </button>
+            </div>
+          </div>
+          <div v-show="!recentCollapsed" class="recent-list">
+            <button
+              v-for="h in recentHostEntries"
+              :key="`recent-${h.id}`"
+              class="recent-chip"
+              :title="`${h.username}@${h.hostname}:${h.port}`"
+              @click="selectedHostId = h.id"
+              @dblclick="connectHost(h)"
+            >
+              <span class="recent-dot"></span>
+              <span class="recent-name">{{ h.name }}</span>
+            </button>
+          </div>
+        </div>
+
         <!-- Grouped host list -->
         <template v-if="hostViewMode === 'grouped'">
           <div
@@ -676,18 +1198,18 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
                 :ref="(el) => { if (renamingGroup === group) renameInputEl = el as HTMLInputElement | null }"
                 v-model="renameInput"
                 class="group-rename-input"
-                placeholder="输入新分组名"
+                :placeholder="t('sidebar.renamePlaceholder')"
                 @keydown.enter.prevent="commitRenameGroup(group)"
                 @keydown.esc.prevent="cancelRenameGroup"
               />
               <button
                 class="btn-icon mini-btn ok"
-                title="保存分组名"
+                :title="t('sidebar.saveGroupName')"
                 @click="commitRenameGroup(group)"
               >
                 <Check :size="13" />
               </button>
-              <button class="btn-icon mini-btn" title="取消" @click="cancelRenameGroup">
+              <button class="btn-icon mini-btn" :title="t('common.cancel')" @click="cancelRenameGroup">
                 <X :size="13" />
               </button>
             </div>
@@ -695,7 +1217,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
             <div
               v-else
               class="group-header"
-              :title="isSearching ? '搜索时自动展开' : '点击折叠 / 展开（可拖拽主机到此移组）'"
+              :title="isSearching ? t('sidebar.groupHeaderSearchTitle') : t('sidebar.groupHeaderTitle')"
               @click="toggleGroup(group)"
             >
               <ChevronRight
@@ -703,26 +1225,26 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
                 class="group-chevron"
                 :class="{ expanded: !isGroupCollapsed(group) }"
               />
-              <span class="group-name">{{ group }}</span>
+              <span class="group-name">{{ displayGroupName(group) }}</span>
               <span class="group-count">{{ list.length }}</span>
               <div class="group-actions" @click.stop>
                 <button
                   class="btn-icon mini-btn"
-                  title="在此分组新增主机"
+                  :title="t('sidebar.addHostInGroup')"
                   @click="openAddHost(group)"
                 >
                   <Plus :size="12" />
                 </button>
                 <button
                   class="btn-icon mini-btn"
-                  title="重命名分组"
+                  :title="t('sidebar.renameGroup')"
                   @click="startRenameGroup(group)"
                 >
                   <Pencil :size="11" />
                 </button>
                 <button
                   class="btn-icon mini-btn"
-                  title="打开此分组全部主机"
+                  :title="t('sidebar.openGroupTerminals')"
                   @click="connectGroup(group, list)"
                 >
                   <TerminalSquare :size="11" />
@@ -749,19 +1271,19 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
                   <div class="host-name">
                     <Server :size="13" class="host-icon" />
                     <span class="host-label">{{ h.name }}</span>
-                    <KeyRound v-if="h.authMethod === 'key'" :size="11" class="auth-icon" title="私钥认证" />
-                    <Lock v-else-if="h.hasPassword" :size="11" class="auth-icon ok" title="已保存密码" />
+                    <KeyRound v-if="h.authMethod === 'key'" :size="11" class="auth-icon" :title="t('sidebar.authKey')" />
+                    <Lock v-else-if="h.hasPassword" :size="11" class="auth-icon ok" :title="t('sidebar.authPasswordSaved')" />
                   </div>
                   <div class="host-meta mono">{{ h.username }}@{{ h.hostname }}</div>
                 </div>
                 <div class="host-actions">
-                  <button class="btn-icon" title="连接" @click.stop="connectHost(h)">
+                  <button class="btn-icon" :title="t('common.connect')" @click.stop="connectHost(h)">
                     <TerminalSquare :size="13" />
                   </button>
-                  <button class="btn-icon" title="编辑" @click.stop="openEditHost(h)">
+                  <button class="btn-icon" :title="t('common.edit')" @click.stop="openEditHost(h)">
                     <Pencil :size="12" />
                   </button>
-                  <button class="btn-icon danger" title="删除" @click.stop="handleDeleteHost(h)">
+                  <button class="btn-icon danger" :title="t('common.delete')" @click.stop="handleDeleteHost(h)">
                     <Trash2 :size="12" />
                   </button>
                 </div>
@@ -784,21 +1306,21 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
               <div class="host-name">
                 <Server :size="13" class="host-icon" />
                 <span class="host-label">{{ h.name }}</span>
-                <KeyRound v-if="h.authMethod === 'key'" :size="11" class="auth-icon" title="私钥认证" />
-                <Lock v-else-if="h.hasPassword" :size="11" class="auth-icon ok" title="已保存密码" />
+                <KeyRound v-if="h.authMethod === 'key'" :size="11" class="auth-icon" :title="t('sidebar.authKey')" />
+                <Lock v-else-if="h.hasPassword" :size="11" class="auth-icon ok" :title="t('sidebar.authPasswordSaved')" />
               </div>
               <div class="host-meta mono">
-                {{ h.username }}@{{ h.hostname }} · {{ h.group || '默认分组' }}
+                {{ h.username }}@{{ h.hostname }} · {{ displayGroupName(h.group) }}
               </div>
             </div>
             <div class="host-actions">
-              <button class="btn-icon" title="连接" @click.stop="connectHost(h)">
+              <button class="btn-icon" :title="t('common.connect')" @click.stop="connectHost(h)">
                 <TerminalSquare :size="13" />
               </button>
-              <button class="btn-icon" title="编辑" @click.stop="openEditHost(h)">
+              <button class="btn-icon" :title="t('common.edit')" @click.stop="openEditHost(h)">
                 <Pencil :size="12" />
               </button>
-              <button class="btn-icon danger" title="删除" @click.stop="handleDeleteHost(h)">
+              <button class="btn-icon danger" :title="t('common.delete')" @click.stop="handleDeleteHost(h)">
                 <Trash2 :size="12" />
               </button>
             </div>
@@ -806,27 +1328,27 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
         </template>
 
         <div v-if="hosts.length && !filteredHosts.length" class="empty-side">
-          <p>未找到匹配的主机</p>
-          <button class="btn" @click="search = ''">清除搜索条件</button>
+          <p>{{ t('sidebar.noMatchingHosts') }}</p>
+          <button class="btn" @click="search = ''">{{ t('sidebar.clearSearchFilter') }}</button>
         </div>
 
         <div v-if="!hosts.length" class="empty-side">
-          <p>还没有主机</p>
+          <p>{{ t('sidebar.noHosts') }}</p>
           <button class="btn btn-primary" @click="openAddHost()">
-            <Plus :size="14" /> 添加第一台主机
+            <Plus :size="14" /> {{ t('sidebar.addFirstHost') }}
           </button>
           <button class="btn" @click="showImportModal = true">
-            <FileCode2 :size="14" /> 导入 SSH / Tabby
+            <FileCode2 :size="14" /> {{ t('sidebar.importSshTabby') }}
           </button>
         </div>
       </div>
 
       <div class="side-footer">
         <button class="foot-btn" @click="showImportModal = true">
-          <FileCode2 :size="14" /> 导入/导出
+          <FileCode2 :size="14" /> {{ t('sidebar.importExport') }}
         </button>
         <button class="foot-btn" @click="showSyncModal = true">
-          <Cloud :size="14" /> 多端同步
+          <Cloud :size="14" /> {{ t('sidebar.sync') }}
         </button>
       </div>
     </aside>
@@ -835,18 +1357,18 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
       v-show="!sidebarCollapsed"
       class="sidebar-resizer"
       :class="{ resizing: isResizingSidebar }"
-      title="拖动调整宽度，双击恢复默认宽度"
+      :title="t('sidebar.resizerTitle')"
       @pointerdown="startSidebarResize"
       @dblclick="resetSidebarWidth"
     ></div>
 
     <!-- Main area -->
     <main class="main">
-      <header class="topbar">
-        <div class="topbar-left">
+      <header class="topbar" data-tauri-drag-region>
+        <div class="topbar-left" data-tauri-drag-region>
           <button
             class="btn-icon sidebar-toggle"
-            :title="sidebarCollapsed ? '展开左侧主机列表' : '收起左侧主机列表'"
+            :title="sidebarCollapsed ? t('sidebar.expandSidebar') : t('sidebar.collapseSidebar')"
             @click="toggleSidebar"
           >
             <PanelLeftOpen v-if="sidebarCollapsed" :size="16" />
@@ -858,7 +1380,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
             :class="{ active: activeView === 'terminal' }"
             @click="activeView = 'terminal'"
           >
-            <TerminalSquare :size="14" /> 终端
+            <TerminalSquare :size="14" /> {{ t('nav.terminal') }}
             <span v-if="tabs.length" class="count">{{ tabs.length }}</span>
           </button>
           <button
@@ -866,49 +1388,165 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
             :class="{ active: activeView === 'sftp' }"
             @click="activeView = 'sftp'"
           >
-            <FolderSync :size="14" /> SFTP
+            <FolderSync :size="14" /> {{ t('nav.sftp') }}
           </button>
           <button
             class="mode-btn"
             :class="{ active: activeView === 'batch' }"
             @click="activeView = 'batch'"
           >
-            <Layers :size="14" /> 批量执行
+            <Layers :size="14" /> {{ t('nav.batch') }}
           </button>
           <button
             class="mode-btn"
             :class="{ active: activeView === 'status' }"
             @click="activeView = 'status'"
           >
-            <Activity :size="14" /> 状态监控
+            <Activity :size="14" /> {{ t('nav.status') }}
           </button>
           </nav>
         </div>
 
-        <div class="topbar-right">
+        <div class="topbar-right" data-tauri-drag-region>
+          <button
+            class="btn-icon lang-btn"
+            :title="t('lang.switchTitle')"
+            @click="toggleLocale"
+          >
+            <Languages :size="15" />
+            <span>{{ locale === 'zh-CN' ? '中文' : 'EN' }}</span>
+          </button>
           <button
             class="btn-icon"
-            :title="`外观与主题（当前：${activeTheme.name}）`"
+            :title="t('topbar.appearanceTitle', { theme: activeTheme.name })"
             @click="showAppearanceModal = true"
           >
             <Palette :size="16" />
           </button>
+          <div class="win-controls">
+            <button
+              class="win-btn"
+              :title="t('window.minimize')"
+              @click="minimizeWindow"
+            >
+              <Minus :size="14" />
+            </button>
+            <button
+              class="win-btn"
+              :title="isWindowMaximized ? t('window.restore') : t('window.maximize')"
+              @click="toggleMaximizeWindow"
+            >
+              <Copy v-if="isWindowMaximized" :size="12" style="transform: scaleX(-1)" />
+              <Square v-else :size="12" />
+            </button>
+            <button
+              class="win-btn win-close"
+              :title="t('window.close')"
+              @click="closeWindow"
+            >
+              <X :size="15" />
+            </button>
+          </div>
         </div>
       </header>
 
       <!-- Terminal session tab bar -->
       <div v-if="activeView === 'terminal' && tabs.length" class="session-bar">
         <div
-          v-for="t in tabs"
-          :key="t.tabId"
+          v-for="tab in tabs"
+          :key="tab.tabId"
           class="s-tab"
-          :class="{ active: activeTabId === t.tabId }"
-          @click="activeTabId = t.tabId"
+          :class="{
+            active: activeTabId === tab.tabId,
+            pinned: tab.pinned,
+            dragging: draggingTabId === tab.tabId,
+            'drop-left': dragOverTabId === tab.tabId && dragDropSide === 'left',
+            'drop-right': dragOverTabId === tab.tabId && dragDropSide === 'right',
+          }"
+          :draggable="renamingTabId !== tab.tabId"
+          :title="t('tab.renameTitle')"
+          @click="activeTabId = tab.tabId"
+          @dblclick.stop="startRenameTab(tab.tabId)"
+          @contextmenu.prevent.stop="openTabMenu($event, tab)"
+          @dragstart="onTabDragStart($event, tab)"
+          @dragover="onTabDragOver($event, tab)"
+          @dragleave="onTabDragLeave($event, tab)"
+          @drop="onTabDrop($event, tab)"
+          @dragend="onTabDragEnd"
         >
-          <span class="s-dot" :class="`s-${t.status}`"></span>
-          <span>{{ t.title }}</span>
-          <button class="s-close" @click.stop="closeTab(t.tabId)"><X :size="12" /></button>
+          <span class="s-dot" :class="`s-${tab.status}`"></span>
+          <input
+            v-if="renamingTabId === tab.tabId"
+            :ref="setTabRenameInput"
+            v-model="renameTabInput"
+            class="s-tab-input"
+            :placeholder="t('tab.renamePlaceholder')"
+            @click.stop
+            @dblclick.stop
+            @keydown.enter.prevent="commitRenameTab(tab.tabId)"
+            @keydown.esc.prevent="cancelRenameTab"
+            @blur="commitRenameTab(tab.tabId)"
+          />
+          <span v-else class="s-tab-title">{{ tab.title }}</span>
+          <Pin v-if="tab.pinned" :size="11" class="s-pin" />
+          <button v-else class="s-close" @click.stop="closeTab(tab.tabId)"><X :size="12" /></button>
         </div>
+      </div>
+
+      <!-- Tab context menu -->
+      <div
+        v-if="tabMenu"
+        class="tab-context-menu"
+        :style="{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }"
+        @contextmenu.prevent.stop
+      >
+        <button class="ctx-item" @click="togglePinTab(tabMenu.tabId)">
+          <PinOff v-if="tabMenuTab?.pinned" :size="13" />
+          <Pin v-else :size="13" />
+          <span>{{ tabMenuTab?.pinned ? t('tab.unpin') : t('tab.pin') }}</span>
+        </button>
+        <button class="ctx-item" @click="startRenameTab(tabMenu.tabId)">
+          <Pencil :size="13" />
+          <span>{{ t('tab.rename') }}</span>
+        </button>
+        <button class="ctx-item" @click="duplicateTab(tabMenu.tabId)">
+          <Copy :size="13" />
+          <span>{{ t('tab.duplicate') }}</span>
+        </button>
+        <div class="ctx-sep"></div>
+        <button
+          class="ctx-item"
+          :disabled="Boolean(tabMenuTab?.pinned)"
+          @click="closeTab(tabMenu.tabId)"
+        >
+          <X :size="13" />
+          <span>{{ t('tab.close') }}</span>
+        </button>
+        <button
+          class="ctx-item"
+          :disabled="tabs.filter((x) => x.tabId !== tabMenu?.tabId && !x.pinned).length === 0"
+          @click="closeOtherTabs(tabMenu.tabId)"
+        >
+          <span class="ctx-spacer"></span>
+          <span>{{ t('tab.closeOthers') }}</span>
+        </button>
+        <button
+          class="ctx-item"
+          :disabled="tabMenuIndex < 0 || tabs.slice(tabMenuIndex + 1).every((x) => x.pinned)"
+          @click="closeRightTabs(tabMenu.tabId)"
+        >
+          <span class="ctx-spacer"></span>
+          <span>{{ t('tab.closeRight') }}</span>
+        </button>
+        <div class="ctx-sep"></div>
+        <button
+          class="ctx-item ctx-danger"
+          :disabled="tabs.every((x) => x.pinned)"
+          @click="closeAllTabs"
+        >
+          <Trash2 :size="13" />
+          <span>{{ t('tab.closeAll') }}</span>
+        </button>
       </div>
 
       <!-- Workspace content -->
@@ -918,29 +1556,42 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
           <div v-if="!tabs.length" class="welcome">
             <div class="welcome-logo"><span class="chev">&gt;</span><span class="under">_</span></div>
             <h2>sshys</h2>
-            <p>跨平台 · 存密码自动登录 · SFTP · 批量执行 · 状态监控 · E2EE 多端同步</p>
+            <p>{{ t('welcome.tagline') }}</p>
             <div class="welcome-actions">
               <button class="btn btn-primary" @click="openAddHost()">
-                <Plus :size="14" /> 新增主机
+                <Plus :size="14" /> {{ t('welcome.addHost') }}
               </button>
               <button class="btn" @click="showImportModal = true">
-                <FileCode2 :size="14" /> 导入 SSH / Tabby
+                <FileCode2 :size="14" /> {{ t('welcome.importSshTabby') }}
               </button>
               <button class="btn" @click="showSyncModal = true">
-                <Cloud :size="14" /> 配置多端同步
+                <Cloud :size="14" /> {{ t('welcome.configureSync') }}
+              </button>
+            </div>
+            <div v-if="recentHostEntries.length" class="welcome-recent">
+              <span class="hint">{{ t('sidebar.recentTitle') }}:</span>
+              <button
+                v-for="h in recentHostEntries.slice(0, 5)"
+                :key="`w-recent-${h.id}`"
+                class="welcome-recent-btn"
+                :title="`${h.username}@${h.hostname}:${h.port}`"
+                @click="connectHost(h)"
+              >
+                <Clock :size="12" />
+                <span>{{ h.name }}</span>
               </button>
             </div>
             <p v-if="hosts.length" class="hint" style="margin-top: 14px">
-              双击左侧任意主机即可一键自动登录；可点击分组折叠或拖拽主机跨组移动
+              {{ t('welcome.hint') }}
             </p>
-            <p v-if="dataDir" class="hint mono" style="margin-top: 6px">数据目录: {{ dataDir }}</p>
+            <p v-if="dataDir" class="hint mono" style="margin-top: 6px">{{ t('welcome.dataDir', { dir: dataDir }) }}</p>
           </div>
           <TerminalPane
-            v-for="t in tabs"
-            :key="t.tabId"
-            :tab="t"
-            :active="activeView === 'terminal' && activeTabId === t.tabId"
-            @status="(patch) => patchTab(t.tabId, patch)"
+            v-for="tab in stablePaneTabs"
+            :key="tab.tabId"
+            :tab="tab"
+            :active="activeView === 'terminal' && activeTabId === tab.tabId"
+            @status="(patch) => patchTab(tab.tabId, patch)"
             @save-theme="handleSaveHostTheme"
           />
         </div>
@@ -1092,10 +1743,14 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 }
 
 .brand {
+  height: 44px;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 12px 12px 10px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--border);
+  user-select: none;
 }
 
 .brand-mark {
@@ -1313,6 +1968,87 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   padding-top: 2px;
 }
 
+.recent-section {
+  margin-bottom: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.recent-ico {
+  color: var(--accent-blue);
+  flex-shrink: 0;
+}
+
+.recent-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px 4px 2px;
+}
+
+.recent-chip {
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.recent-chip:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.recent-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent-blue);
+  flex-shrink: 0;
+}
+
+.recent-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.welcome-recent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 8px;
+  max-width: 520px;
+}
+
+.welcome-recent-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.welcome-recent-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
+  border-color: var(--accent-blue);
+}
+
 .host-item {
   --row-bg: var(--bg-sidebar);
   position: relative;
@@ -1454,9 +2190,10 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 12px;
+  padding: 0 0 0 12px;
   background: var(--bg-sidebar);
   border-bottom: 1px solid var(--border);
+  user-select: none;
 }
 
 .topbar-left {
@@ -1506,7 +2243,44 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
+  height: 100%;
+}
+
+.win-controls {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  margin-left: 4px;
+  border-left: 1px solid var(--border);
+}
+
+.win-btn {
+  width: 42px;
+  height: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-secondary);
+  border-radius: 0;
+  transition: background 0.12s, color 0.12s;
+}
+
+.win-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.win-btn.win-close:hover {
+  background: #e81123;
+  color: #ffffff;
+}
+
+.lang-btn {
+  gap: 4px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .session-bar {
@@ -1517,9 +2291,11 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   background: var(--bg-bar);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
+  user-select: none;
 }
 
 .s-tab {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -1529,11 +2305,111 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   color: var(--text-secondary);
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.12s, color 0.12s, opacity 0.12s;
+}
+
+.s-tab:hover:not(.active) {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
 }
 
 .s-tab.active {
   background: var(--bg-surface);
   color: var(--text-primary);
+}
+
+.s-tab.pinned {
+  border: 1px solid color-mix(in srgb, var(--accent-blue) 35%, var(--border));
+}
+
+.s-pin {
+  color: var(--accent-blue);
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.s-tab.dragging {
+  opacity: 0.45;
+}
+
+.s-tab.drop-left::before,
+.s-tab.drop-right::after {
+  content: '';
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+.s-tab.drop-left::before { left: -3px; }
+.s-tab.drop-right::after { right: -3px; }
+
+.s-tab-input {
+  width: 112px;
+  padding: 1px 5px;
+  font-size: 12px;
+  line-height: 1.3;
+  border-radius: 4px;
+  background: var(--bg-input);
+  border: 1px solid var(--accent);
+  color: var(--text-primary);
+}
+
+.tab-context-menu {
+  position: fixed;
+  z-index: 300;
+  min-width: 168px;
+  padding: 5px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ctx-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  font-size: 12px;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background 0.1s;
+}
+
+.ctx-item:hover:not(:disabled) {
+  background: var(--bg-surface-hover);
+}
+
+.ctx-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.ctx-danger {
+  color: var(--danger);
+}
+
+.ctx-danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+}
+
+.ctx-spacer {
+  width: 13px;
+  flex-shrink: 0;
+}
+
+.ctx-sep {
+  height: 1px;
+  margin: 3px 4px;
+  background: var(--border);
 }
 
 .s-dot {

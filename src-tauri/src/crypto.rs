@@ -18,7 +18,7 @@ const CIPHER_NAME: &str = "aes-256-gcm";
 const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 12;
 const MAX_VAULT_BYTES: usize = 32 * 1024 * 1024;
-const MIN_MASTER_PASSWORD_CHARS: usize = 12;
+const MIN_MASTER_PASSWORD_CHARS: usize = 8;
 
 #[derive(Clone, Copy)]
 struct KdfParams {
@@ -252,8 +252,10 @@ mod tests {
     #[test]
     fn validates_new_master_password_strength() {
         assert!(validate_new_master_password("short").is_err());
-        assert!(validate_new_master_password("123456789012").is_err());
-        assert!(validate_new_master_password("aaaaaaaaaaaa").is_err());
+        assert!(validate_new_master_password("abcde12").is_err());
+        assert!(validate_new_master_password("12345678").is_err());
+        assert!(validate_new_master_password("aaaaaaaa").is_err());
+        assert!(validate_new_master_password("abcde123").is_ok());
         assert!(validate_new_master_password("correct horse battery staple").is_ok());
     }
 }

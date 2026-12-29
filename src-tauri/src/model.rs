@@ -275,6 +275,11 @@ impl Default for SyncProviderConfig {
 pub struct SyncSettings {
     pub provider: SyncProviderConfig,
     pub sync_secrets: bool,
+    #[serde(default)]
+    pub save_master_password: bool,
+    /// Never persisted to sync.json; only used for masked/new secret transport with the UI.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub master_password: String,
     pub last_synced_at: Option<DateTime<Utc>>,
 }
 
@@ -283,6 +288,8 @@ impl Default for SyncSettings {
         Self {
             provider: SyncProviderConfig::None,
             sync_secrets: true,
+            save_master_password: false,
+            master_password: String::new(),
             last_synced_at: None,
         }
     }

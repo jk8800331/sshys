@@ -514,6 +514,8 @@ export interface AppearanceSettings {
   fontFamily: string
   cursorStyle: CursorStyle
   cursorBlink: boolean
+  closeToTray: boolean
+  confirmMultilinePaste: boolean
 }
 
 const STORAGE_KEY = 'sshys:appearance'
@@ -526,6 +528,8 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   fontFamily: FONT_PRESETS[0].value,
   cursorStyle: 'block',
   cursorBlink: true,
+  closeToTray: true,
+  confirmMultilinePaste: true,
 }
 
 function loadSaved(): AppearanceSettings {
@@ -601,6 +605,7 @@ export function applyThemeToDom(theme: AppTheme) {
   root.setProperty('--danger', theme.ui.danger)
   root.setProperty('--danger-soft', theme.ui.dangerSoft)
   root.setProperty('--scroll-thumb', theme.ui.scrollThumb)
+  root.colorScheme = theme.mode
   document.documentElement.dataset.themeMode = theme.mode
 }
 

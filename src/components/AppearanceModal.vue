@@ -1,21 +1,36 @@
 <script setup lang="ts">
-import { Check, Palette, RotateCcw, X } from 'lucide-vue-next'
+import { computed } from 'vue'
+import { Check, Languages, Palette, RotateCcw, X } from 'lucide-vue-next'
+import { locale, LOCALE_OPTIONS, t, type MessageKey } from '@/i18n'
 import {
   appearance,
   FONT_PRESETS,
   resetAppearance,
   THEMES,
   type CursorStyle,
+  type ThemeId,
 } from '@/theme/themes'
 
 defineProps<{ visible: boolean }>()
 const emit = defineEmits<{ close: [] }>()
 
-const cursorOptions: { label: string; value: CursorStyle }[] = [
-  { label: '方块 Block', value: 'block' },
-  { label: '竖线 Bar', value: 'bar' },
-  { label: '下划线 Underline', value: 'underline' },
-]
+const THEME_DESC_KEYS: Record<ThemeId, MessageKey> = {
+  midnight: 'theme.desc.midnight',
+  'tokyo-night': 'theme.desc.tokyo-night',
+  'catppuccin-mocha': 'theme.desc.catppuccin-mocha',
+  dracula: 'theme.desc.dracula',
+  nord: 'theme.desc.nord',
+  'gruvbox-dark': 'theme.desc.gruvbox-dark',
+  monokai: 'theme.desc.monokai',
+  'solarized-dark': 'theme.desc.solarized-dark',
+  'one-light': 'theme.desc.one-light',
+}
+
+const cursorOptions = computed<{ label: string; value: CursorStyle }[]>(() => [
+  { label: t('appearance.cursorBlock'), value: 'block' },
+  { label: t('appearance.cursorBar'), value: 'bar' },
+  { label: t('appearance.cursorUnderline'), value: 'underline' },
+])
 </script>
 
 <template>
@@ -24,55 +39,69 @@ const cursorOptions: { label: string; value: CursorStyle }[] = [
       <div class="modal-header">
         <div style="display: flex; align-items: center; gap: 8px">
           <Palette :size="16" style="color: var(--accent)" />
-          <h3>外观与主题</h3>
+          <h3>{{ t('appearance.title') }}</h3>
         </div>
-        <button class="btn-icon" @click="emit('close')"><X :size="16" /></button>
+        <button class="btn-icon" :title="t('common.close')" @click="emit('close')"><X :size="16" /></button>
       </div>
 
       <div class="modal-body">
+        <div class="lang-row">
+          <label class="sec-label lang-label">
+            <Languages :size="14" style="color: var(--accent)" />
+            <span>{{ t('lang.label') }}</span>
+          </label>
+          <select v-model="locale" class="lang-select">
+            <option v-for="opt in LOCALE_OPTIONS" :key="opt.value" :value="opt.value">
+              {{ opt.label }}
+            </option>
+          </select>
+        </div>
+
+        <div class="divider"></div>
+
         <div class="section-head">
-          <label class="sec-label">界面 & 终端配色（实时联动生效）</label>
+          <label class="sec-label">{{ t('appearance.paletteLabel') }}</label>
           <label class="sys-toggle">
             <input v-model="appearance.followSystem" type="checkbox" />
-            <span>跟随系统浅色自动切换 One Light</span>
+            <span>{{ t('appearance.followSystem') }}</span>
           </label>
         </div>
 
         <div class="theme-grid">
           <button
-            v-for="t in THEMES"
-            :key="t.id"
+            v-for="th in THEMES"
+            :key="th.id"
             class="theme-card"
-            :class="{ selected: appearance.themeId === t.id }"
-            @click="appearance.themeId = t.id"
+            :class="{ selected: appearance.themeId === th.id }"
+            @click="appearance.themeId = th.id"
           >
-            <div class="preview" :style="{ background: t.terminal.background, borderColor: t.ui.borderStrong }">
-              <div class="prev-bar" :style="{ background: t.ui.bgSidebar }">
-                <span class="pdot" :style="{ background: t.terminal.red }"></span>
-                <span class="pdot" :style="{ background: t.terminal.yellow }"></span>
-                <span class="pdot" :style="{ background: t.terminal.green }"></span>
+            <div class="preview" :style="{ background: th.terminal.background, borderColor: th.ui.borderStrong }">
+              <div class="prev-bar" :style="{ background: th.ui.bgSidebar }">
+                <span class="pdot" :style="{ background: th.terminal.red }"></span>
+                <span class="pdot" :style="{ background: th.terminal.yellow }"></span>
+                <span class="pdot" :style="{ background: th.terminal.green }"></span>
               </div>
               <div class="prev-code mono">
                 <div>
-                  <span :style="{ color: t.terminal.green }">$</span>
-                  <span :style="{ color: t.terminal.foreground }"> ssh prod-01</span>
+                  <span :style="{ color: th.terminal.green }">$</span>
+                  <span :style="{ color: th.terminal.foreground }"> ssh prod-01</span>
                 </div>
                 <div>
-                  <span :style="{ color: t.terminal.blue }">INFO</span>
-                  <span :style="{ color: t.terminal.cyan }"> connected</span>
-                  <span :style="{ color: t.terminal.yellow }"> 12ms</span>
+                  <span :style="{ color: th.terminal.blue }">INFO</span>
+                  <span :style="{ color: th.terminal.cyan }"> connected</span>
+                  <span :style="{ color: th.terminal.yellow }"> 12ms</span>
                 </div>
               </div>
             </div>
             <div class="t-meta">
               <div>
                 <div class="t-name">
-                  {{ t.name }}
-                  <span class="mode-tag">{{ t.mode === 'light' ? '浅色' : '深色' }}</span>
+                  {{ th.name }}
+                  <span class="mode-tag">{{ th.mode === 'light' ? t('common.light') : t('common.dark') }}</span>
                 </div>
-                <div class="t-desc">{{ t.description }}</div>
+                <div class="t-desc">{{ t(THEME_DESC_KEYS[th.id]) }}</div>
               </div>
-              <Check v-if="appearance.themeId === t.id" :size="15" style="color: var(--accent)" />
+              <Check v-if="appearance.themeId === th.id" :size="15" style="color: var(--accent)" />
             </div>
           </button>
         </div>
@@ -81,16 +110,16 @@ const cursorOptions: { label: string; value: CursorStyle }[] = [
 
         <div class="field-grid">
           <div class="field">
-            <label>终端独立配色（可与界面主题分离）</label>
+            <label>{{ t('appearance.terminalThemeLabel') }}</label>
             <select v-model="appearance.terminalThemeId">
-              <option value="follow-ui">跟随界面主题</option>
-              <option v-for="t in THEMES" :key="t.id" :value="t.id">
-                {{ t.name }} ({{ t.mode === 'light' ? '浅色' : '深色' }})
+              <option value="follow-ui">{{ t('common.followUiTheme') }}</option>
+              <option v-for="th in THEMES" :key="th.id" :value="th.id">
+                {{ th.name }} ({{ th.mode === 'light' ? t('common.light') : t('common.dark') }})
               </option>
             </select>
           </div>
           <div class="field">
-            <label>终端字体</label>
+            <label>{{ t('appearance.fontFamilyLabel') }}</label>
             <select v-model="appearance.fontFamily">
               <option v-for="f in FONT_PRESETS" :key="f.label" :value="f.value">
                 {{ f.label }}
@@ -101,7 +130,7 @@ const cursorOptions: { label: string; value: CursorStyle }[] = [
 
         <div class="field-grid">
           <div class="field">
-            <label>终端字号：{{ appearance.fontSize }} px</label>
+            <label>{{ t('appearance.fontSizeLabel', { size: appearance.fontSize }) }}</label>
             <input
               v-model.number="appearance.fontSize"
               type="range"
@@ -112,7 +141,7 @@ const cursorOptions: { label: string; value: CursorStyle }[] = [
             />
           </div>
           <div class="field">
-            <label>光标样式</label>
+            <label>{{ t('appearance.cursorStyleLabel') }}</label>
             <select v-model="appearance.cursorStyle">
               <option v-for="c in cursorOptions" :key="c.value" :value="c.value">
                 {{ c.label }}
@@ -123,15 +152,25 @@ const cursorOptions: { label: string; value: CursorStyle }[] = [
 
         <label class="sys-toggle">
           <input v-model="appearance.cursorBlink" type="checkbox" />
-          <span>光标闪烁</span>
+          <span>{{ t('appearance.cursorBlink') }}</span>
+        </label>
+
+        <label class="sys-toggle">
+          <input v-model="appearance.closeToTray" type="checkbox" />
+          <span>{{ t('appearance.closeToTray') }}</span>
+        </label>
+
+        <label class="sys-toggle">
+          <input v-model="appearance.confirmMultilinePaste" type="checkbox" />
+          <span>{{ t('appearance.confirmMultilinePaste') }}</span>
         </label>
       </div>
 
       <div class="modal-footer">
         <button class="btn" @click="resetAppearance">
-          <RotateCcw :size="13" /> 恢复默认
+          <RotateCcw :size="13" /> {{ t('appearance.resetDefault') }}
         </button>
-        <button class="btn btn-primary" @click="emit('close')">完成</button>
+        <button class="btn btn-primary" @click="emit('close')">{{ t('common.done') }}</button>
       </div>
     </div>
   </div>
@@ -147,6 +186,23 @@ const cursorOptions: { label: string; value: CursorStyle }[] = [
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.lang-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.lang-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.lang-select {
+  min-width: 150px;
 }
 
 .sec-label {

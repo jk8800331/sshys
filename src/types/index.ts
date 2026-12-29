@@ -158,6 +158,8 @@ export type SyncProviderConfig =
 export interface SyncSettings {
   provider: SyncProviderConfig
   syncSecrets: boolean
+  saveMasterPassword?: boolean
+  masterPassword?: string
   lastSyncedAt?: string | null
 }
 
@@ -181,6 +183,20 @@ export interface TerminalTab {
   terminalTheme?: string | null
   status: 'connecting' | 'connected' | 'closed' | 'error'
   error?: string
+  lazyConnect?: boolean
+  pinned?: boolean
+}
+
+export interface TrayMenuLabels {
+  show: string
+  recent: string
+  empty: string
+  quit: string
+}
+
+export interface TrayRecentHost {
+  id: string
+  label: string
 }
 
 export type WorkspaceView = 'terminal' | 'sftp' | 'batch' | 'status'

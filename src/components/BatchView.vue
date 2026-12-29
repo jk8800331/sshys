@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { CheckCircle2, ChevronRight, ChevronsDownUp, ChevronsUpDown, Play, XCircle } from 'lucide-vue-next'
 import { api } from '@/api/sshys'
+import { DEFAULT_GROUP_NAME, displayGroupName, t } from '@/i18n'
 import type { BatchHostResult, HostView, Snippet } from '@/types'
 
 const props = defineProps<{
@@ -19,7 +20,7 @@ const errorMsg = ref('')
 const groupedHosts = computed(() => {
   const map = new Map<string, HostView[]>()
   for (const h of props.hosts) {
-    const g = h.group?.trim() || '默认分组'
+    const g = h.group?.trim() || DEFAULT_GROUP_NAME
     if (!map.has(g)) map.set(g, [])
     map.get(g)!.push(h)
   }
@@ -104,20 +105,20 @@ async function runBatch() {
   <div class="batch">
     <div class="left">
       <div class="left-head">
-        <span>目标主机 ({{ selectedIds.length }}/{{ hosts.length }})</span>
+        <span>{{ t('batch.targetHosts', { selected: selectedIds.length, total: hosts.length }) }}</span>
         <div class="head-actions">
           <button
             v-if="groupedHosts.length"
             class="btn-icon"
             style="padding: 3px"
-            :title="allGroupsCollapsed ? '展开全部分组' : '折叠全部分组'"
+            :title="allGroupsCollapsed ? t('batch.expandAllGroups') : t('batch.collapseAllGroups')"
             @click="toggleAllGroups"
           >
             <ChevronsUpDown v-if="allGroupsCollapsed" :size="13" />
             <ChevronsDownUp v-else :size="13" />
           </button>
           <button class="btn" style="padding: 3px 8px; font-size: 11px" @click="toggleAll">
-            {{ allSelected ? '全不选' : '全选' }}
+            {{ allSelected ? t('batch.deselectAll') : t('batch.selectAll') }}
           </button>
         </div>
       </div>
@@ -133,11 +134,11 @@ async function runBatch() {
               type="checkbox"
               :checked="isGroupAllSelected(list)"
               :indeterminate="isGroupPartialSelected(list)"
-              title="全选/取消本组"
+              :title="t('batch.toggleGroupSelect')"
               @click.stop
               @change="toggleGroupSelect(list)"
             />
-            <span class="b-group-name">{{ group }}</span>
+            <span class="b-group-name">{{ displayGroupName(group) }}</span>
             <span class="b-group-count">{{ selectedInGroupCount(list) }}/{{ list.length }}</span>
           </div>
           <div v-show="!collapsedGroups.has(group)" class="b-group-items">
@@ -154,7 +155,7 @@ async function runBatch() {
             </label>
           </div>
         </div>
-        <div v-if="!hosts.length" class="hint" style="padding: 16px">请先添加主机</div>
+        <div v-if="!hosts.length" class="hint" style="padding: 16px">{{ t('batch.noHosts') }}</div>
       </div>
     </div>
 
@@ -175,7 +176,7 @@ async function runBatch() {
             v-model="command"
             class="mono cmd-input"
             rows="2"
-            placeholder="输入要在所选主机上并发执行的命令..."
+            :placeholder="t('batch.commandPlaceholder')"
             @keydown.meta.enter="runBatch"
             @keydown.ctrl.enter="runBatch"
           ></textarea>
@@ -184,7 +185,7 @@ async function runBatch() {
             :disabled="running || !selectedIds.length || !command.trim()"
             @click="runBatch"
           >
-            <Play :size="14" /> {{ running ? '执行中...' : '并发执行' }}
+            <Play :size="14" /> {{ running ? t('batch.running') : t('batch.run') }}
           </button>
         </div>
         <div v-if="errorMsg" class="err">{{ errorMsg }}</div>
@@ -192,7 +193,7 @@ async function runBatch() {
 
       <div class="results">
         <div v-if="!results.length && !running" class="empty">
-          勾选左侧多台主机，输入命令后点击「并发执行」（支持 ⌘/Ctrl + Enter）
+          {{ t('batch.emptyHint') }}
         </div>
         <div v-for="r in results" :key="r.hostId" class="res-card">
           <div class="res-head">
@@ -204,7 +205,7 @@ async function runBatch() {
             </div>
             <div class="res-meta">
               <span class="badge" :class="r.ok ? 'badge-ok' : 'badge-err'">
-                {{ r.error ? '连接失败' : `exit ${r.exitCode}` }}
+                {{ r.error ? t('common.connectionFailed') : `exit ${r.exitCode}` }}
               </span>
               <span class="mono muted">{{ r.durationMs }} ms</span>
             </div>
@@ -212,7 +213,7 @@ async function runBatch() {
           <pre v-if="r.error" class="out err-out">{{ r.error }}</pre>
           <pre v-if="r.stdout" class="out">{{ r.stdout }}</pre>
           <pre v-if="r.stderr" class="out err-out">{{ r.stderr }}</pre>
-          <pre v-if="!r.error && !r.stdout && !r.stderr" class="out muted">(无输出)</pre>
+          <pre v-if="!r.error && !r.stdout && !r.stderr" class="out muted">{{ t('batch.noOutput') }}</pre>
         </div>
       </div>
     </div>

@@ -1,8 +1,11 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
+use serde::Deserialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
-use tauri::State;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::{AppHandle, Manager, State};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -35,11 +38,86 @@ pub struct StagedImport {
     pub source: StagedImportSource,
 }
 
+pub const TRAY_ID: &str = "main-tray";
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayRecentHost {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrayMenuLabels {
+    pub show: String,
+    pub recent: String,
+    pub empty: String,
+    pub quit: String,
+}
+
 pub struct AppState {
     pub sessions: Arc<SessionManager>,
     pub pending_import: Mutex<Option<StagedImport>>,
     pub host_key_prompts: Arc<ssh::HostKeyPrompts>,
     pub vault_lock: tokio::sync::Mutex<()>,
+    pub close_to_tray: AtomicBool,
+    pub quitting: AtomicBool,
+}
+
+pub fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+pub fn build_tray_menu(
+    app: &AppHandle,
+    labels: &TrayMenuLabels,
+    items: &[TrayRecentHost],
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let show_item = MenuItem::with_id(app, "tray:show", &labels.show, true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let recent_submenu = if items.is_empty() {
+        let empty = MenuItem::with_id(app, "tray:recent-empty", &labels.empty, false, None::<&str>)?;
+        Submenu::with_items(app, &labels.recent, true, &[&empty])?
+    } else {
+        let mut owned = Vec::with_capacity(items.len().min(5));
+        for item in items.iter().take(5) {
+            let menu_id = format!("tray:recent:{}", item.id);
+            owned.push(MenuItem::with_id(app, menu_id, &item.label, true, None::<&str>)?);
+        }
+        let refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = owned
+            .iter()
+            .map(|m| m as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+            .collect();
+        Submenu::with_items(app, &labels.recent, true, &refs)?
+    };
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let quit_item = MenuItem::with_id(app, "tray:quit", &labels.quit, true, None::<&str>)?;
+    Menu::with_items(app, &[&show_item, &sep1, &recent_submenu, &sep2, &quit_item])
+}
+
+#[tauri::command]
+pub fn set_close_to_tray(state: State<'_, AppState>, enabled: bool) {
+    state.close_to_tray.store(enabled, Ordering::Relaxed);
+}
+
+#[tauri::command]
+pub fn update_tray_recent(
+    app: AppHandle,
+    labels: TrayMenuLabels,
+    items: Vec<TrayRecentHost>,
+) -> AppResult<()> {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let menu = build_tray_menu(&app, &labels, &items)
+            .map_err(|e| AppError::Message(format!("更新托盘菜单失败: {e}")))?;
+        tray.set_menu(Some(menu))
+            .map_err(|e| AppError::Message(format!("设置托盘菜单失败: {e}")))?;
+    }
+    Ok(())
 }
 
 fn to_host_view(entry: HostEntry) -> HostView {
@@ -612,6 +690,15 @@ pub fn get_sync_settings() -> AppResult<SyncSettings> {
         }
         _ => {}
     }
+    let has_master = s.save_master_password
+        && vault::get_sync_secret(vault::SYNC_KEY_MASTER)
+            .map(|v| !v.is_empty())
+            .unwrap_or(false);
+    s.master_password = if has_master {
+        SECRET_MASK.to_string()
+    } else {
+        String::new()
+    };
     Ok(s)
 }
 
@@ -630,6 +717,8 @@ pub async fn save_sync_settings(
             vault::delete_sync_secret(vault::SYNC_KEY_WEBDAV)?;
             vault::delete_sync_secret(vault::SYNC_KEY_GITHUB)?;
             vault::delete_sync_secret(vault::SYNC_KEY_GITEE)?;
+            vault::delete_sync_secret(vault::SYNC_KEY_MASTER)?;
+            settings.save_master_password = false;
         }
         SyncProviderConfig::Local { .. } => {
             vault::delete_sync_secret(vault::SYNC_KEY_WEBDAV)?;
@@ -729,6 +818,17 @@ pub async fn save_sync_settings(
             *token = String::new();
         }
     }
+    if settings.save_master_password {
+        let is_new_master =
+            !settings.master_password.is_empty() && settings.master_password != SECRET_MASK;
+        if is_new_master {
+            let secret = Zeroizing::new(std::mem::take(&mut settings.master_password));
+            vault::set_sync_secret(vault::SYNC_KEY_MASTER, &secret)?;
+        }
+    } else {
+        vault::delete_sync_secret(vault::SYNC_KEY_MASTER)?;
+    }
+    settings.master_password = String::new();
     vault::save_sync_settings(&settings)?;
     Ok(())
 }
@@ -816,7 +916,12 @@ fn update_last_synced(created_gitee_id: &Option<String>) -> AppResult<chrono::Da
 }
 
 async fn execute_sync_action(master_password: String, action: SyncAction) -> AppResult<SyncSummary> {
-    let master_password = Zeroizing::new(master_password);
+    let mut settings = vault::load_sync_settings()?;
+    let master_password = if master_password == SECRET_MASK && settings.save_master_password {
+        Zeroizing::new(vault::get_sync_secret(vault::SYNC_KEY_MASTER).unwrap_or_default())
+    } else {
+        Zeroizing::new(master_password)
+    };
     if master_password.is_empty() {
         return Err(AppError::Message("主密码不能为空".into()));
     }
@@ -824,7 +929,6 @@ async fn execute_sync_action(master_password: String, action: SyncAction) -> App
         validate_new_master_password(&master_password)?;
     }
 
-    let mut settings = vault::load_sync_settings()?;
     // Hydrate only the matching provider's secret from OS keyring
     match &mut settings.provider {
         SyncProviderConfig::WebDav { password, .. } => {

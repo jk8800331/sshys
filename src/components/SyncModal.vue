@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-vue-next'
 import { api } from '@/api/sshys'
+import { formatDateTime, t } from '@/i18n'
 import type { SyncAction, SyncProviderConfig, SyncSettings, SyncSummary, ToastType } from '@/types'
 
 const props = defineProps<{
@@ -41,6 +42,7 @@ const giteeGistId = ref('')
 const giteeFile = ref('sshys-vault.enc')
 const giteeToken = ref('')
 const syncSecrets = ref(true)
+const saveMasterPassword = ref(false)
 const masterPassword = ref('')
 const lastSyncedAt = ref<string | null>(null)
 
@@ -70,17 +72,24 @@ function clearPendingConfirm() {
 
 function masterPasswordIssue(action: SyncAction): string | null {
   const password = masterPassword.value
-  if (!password) return '请输入端到端加密主密码'
+  if (!password) return t('sync.mpwRequired')
+  if (password === SECRET_MASK && saveMasterPassword.value) return null
   if (action === 'upload' || action === 'merge') {
     const chars = Array.from(password)
-    if (chars.length < 12) return '用于加密上传/合并的主密码至少需要 12 个字符'
-    if (/^\d+$/.test(password)) return '主密码不能是纯数字，请使用更长的随机口令或密码短语'
-    if (new Set(chars).size < 6) return '主密码重复字符过多，请增加随机性'
+    if (chars.length < 8) return t('sync.mpwTooShort')
+    if (/^\d+$/.test(password)) return t('sync.mpwDigitsOnly')
+    if (new Set(chars).size < 6) return t('sync.mpwLowEntropy')
   }
   return null
 }
 
 watch(providerType, clearPendingConfirm)
+
+watch(saveMasterPassword, (saved) => {
+  if (!saved && masterPassword.value === SECRET_MASK) {
+    masterPassword.value = ''
+  }
+})
 
 watch(webdavUrl, (next) => {
   clearPendingConfirm()
@@ -158,6 +167,8 @@ watch(
     try {
       const s = await api.getSyncSettings()
       syncSecrets.value = s.syncSecrets
+      saveMasterPassword.value = Boolean(s.saveMasterPassword)
+      masterPassword.value = s.masterPassword || ''
       lastSyncedAt.value = s.lastSyncedAt ?? null
       providerType.value = s.provider.type
       if (s.provider.type === 'local') {
@@ -184,7 +195,7 @@ watch(
     } catch (e) {
       const text = String(e)
       err.value = text
-      emit('notify', `读取同步配置失败：${text}`, 'error')
+      emit('notify', t('sync.errLoad', { error: text }), 'error')
     }
   }
 )
@@ -221,6 +232,9 @@ function buildSettings(): SyncSettings {
   return {
     provider,
     syncSecrets: syncSecrets.value,
+    saveMasterPassword: providerType.value !== 'none' && saveMasterPassword.value,
+    masterPassword:
+      providerType.value !== 'none' && saveMasterPassword.value ? masterPassword.value : '',
     lastSyncedAt: lastSyncedAt.value,
   }
 }
@@ -230,19 +244,20 @@ async function pickFolder() {
     const dir = await open({
       directory: true,
       multiple: false,
-      title: '选择同步文件夹（如 iCloud / OneDrive / Syncthing）',
+      title: t('sync.pickFolderTitle'),
     })
     if (typeof dir === 'string') folderPath.value = dir
   } catch (e) {
     const text = String(e)
     err.value = text
-    emit('notify', `选择文件夹失败：${text}`, 'error')
+    emit('notify', t('sync.errPickFolder', { error: text }), 'error')
   }
 }
 
-async function refreshGiteeState() {
-  if (providerType.value !== 'gitee') return
+async function refreshSyncState() {
   const updated = await api.getSyncSettings()
+  saveMasterPassword.value = Boolean(updated.saveMasterPassword)
+  masterPassword.value = updated.masterPassword || ''
   if (updated.provider.type === 'gitee') {
     giteeGistId.value = updated.provider.gist_id
     loadedGiteeGistId.value = updated.provider.gist_id.trim()
@@ -262,14 +277,14 @@ async function saveOnly() {
     if (providerType.value === 'github') {
       loadedGhTarget.value = `${ghOwner.value.trim().toLowerCase()}/${ghRepo.value.trim().toLowerCase()}`
     }
-    await refreshGiteeState()
-    const text = '同步配置已保存（Token/密码已存系统凭据库）'
+    await refreshSyncState()
+    const text = t('sync.savedToast')
     msg.value = text
     emit('notify', text, 'success')
   } catch (e) {
     const text = String(e)
     err.value = text
-    emit('notify', `保存同步配置失败：${text}`, 'error')
+    emit('notify', t('sync.errSave', { error: text }), 'error')
   } finally {
     busy.value = false
     busyAction.value = null
@@ -303,6 +318,8 @@ async function runAction(action: SyncAction) {
     return
   }
   const mpw = masterPassword.value
+  let savedSettingsOk = false
+  let refreshed = false
   clearPendingConfirm()
   busy.value = true
   busyAction.value = action
@@ -310,6 +327,7 @@ async function runAction(action: SyncAction) {
   msg.value = ''
   try {
     await api.saveSyncSettings(buildSettings())
+    savedSettingsOk = true
     if (providerType.value === 'webdav') loadedWebdavUrl.value = webdavUrl.value.trim()
     if (providerType.value === 'github') {
       loadedGhTarget.value = `${ghOwner.value.trim().toLowerCase()}/${ghRepo.value.trim().toLowerCase()}`
@@ -319,15 +337,22 @@ async function runAction(action: SyncAction) {
     }
     const summary = await api.runSyncAction(mpw, action)
     lastSyncedAt.value = summary.syncedAt
-    await refreshGiteeState()
+    await refreshSyncState()
+    refreshed = true
     msg.value = summary.message
     emit('synced', summary)
   } catch (e) {
     const text = String(e)
     err.value = text
-    emit('notify', `同步操作失败：${text}`, 'error')
+    emit('notify', t('sync.errAction', { error: text }), 'error')
   } finally {
-    masterPassword.value = ''
+    if (saveMasterPassword.value && savedSettingsOk && !refreshed) {
+      await refreshSyncState().catch(() => {
+        masterPassword.value = ''
+      })
+    } else if (!saveMasterPassword.value) {
+      masterPassword.value = ''
+    }
     busy.value = false
     busyAction.value = null
   }
@@ -340,9 +365,9 @@ async function runAction(action: SyncAction) {
       <div class="modal-header">
         <div style="display: flex; align-items: center; gap: 8px">
           <Cloud :size="16" style="color: var(--accent-blue)" />
-          <h3>多端加密同步（E2EE）</h3>
+          <h3>{{ t('sync.title') }}</h3>
         </div>
-        <button class="btn-icon" :disabled="busy" title="关闭" @click="handleClose">
+        <button class="btn-icon" :disabled="busy" :title="t('common.close')" @click="handleClose">
           <X :size="16" />
         </button>
       </div>
@@ -350,50 +375,50 @@ async function runAction(action: SyncAction) {
       <div class="modal-body">
         <div class="e2ee-note">
           <ShieldCheck :size="16" style="flex-shrink: 0; margin-top: 1px" />
-          <span>上传前使用 <strong>Argon2id + AES-256-GCM</strong> 本地加密为 <code>sshys-vault.enc</code>，支持智能合并、上传覆盖远端、下载合并或覆盖本地。</span>
+          <span>{{ t('sync.e2eeLead') }}<strong>Argon2id + AES-256-GCM</strong>{{ t('sync.e2eeMid') }}<code>sshys-vault.enc</code>{{ t('sync.e2eeEnd') }}</span>
         </div>
         <div class="hint" style="margin: -4px 0 12px">
-          GitHub/Gitee 同步前会校验目标为私有；GitHub 历史提交会保留旧密文，删除主机或更换主密码不会清除历史版本。
+          {{ t('sync.privacyHint') }}
         </div>
 
         <div class="field">
-          <label>同步通道</label>
+          <label>{{ t('sync.providerLabel') }}</label>
           <select v-model="providerType">
-            <option value="none">暂不启用</option>
-            <option value="local">本地网盘目录（iCloud / OneDrive / Dropbox / Syncthing）</option>
-            <option value="webdav">WebDAV（坚果云 / Nextcloud / 群晖 NAS / AList）</option>
-            <option value="github">GitHub 私有仓库（自带历史版本）</option>
-            <option value="gitee">Gitee 代码片段（自动新建独立私密片段，不碰 Tabby 原文件）</option>
+            <option value="none">{{ t('sync.providerNone') }}</option>
+            <option value="local">{{ t('sync.providerLocal') }}</option>
+            <option value="webdav">{{ t('sync.providerWebdav') }}</option>
+            <option value="github">{{ t('sync.providerGithub') }}</option>
+            <option value="gitee">{{ t('sync.providerGitee') }}</option>
           </select>
         </div>
 
         <template v-if="providerType === 'local'">
           <div class="field">
-            <label>同步文件夹</label>
+            <label>{{ t('sync.localFolderLabel') }}</label>
             <div style="display: flex; gap: 8px">
-              <input v-model="folderPath" style="flex: 1" class="mono" placeholder="选择网盘同步目录..." />
-              <button class="btn" @click="pickFolder"><FolderOpen :size="14" /> 选择</button>
+              <input v-model="folderPath" style="flex: 1" class="mono" :placeholder="t('sync.localFolderPlaceholder')" />
+              <button class="btn" @click="pickFolder"><FolderOpen :size="14" /> {{ t('common.select') }}</button>
             </div>
           </div>
         </template>
 
         <template v-if="providerType === 'webdav'">
           <div class="field">
-            <label>WebDAV 目录 URL</label>
+            <label>{{ t('sync.webdavUrlLabel') }}</label>
             <input v-model="webdavUrl" class="mono" placeholder="https://dav.jianguoyun.com/dav/sshys" />
           </div>
           <div class="field-grid">
             <div class="field">
-              <label>账号</label>
-              <input v-model="webdavUser" placeholder="邮箱或用户名" />
+              <label>{{ t('sync.webdavUserLabel') }}</label>
+              <input v-model="webdavUser" :placeholder="t('sync.webdavUserPlaceholder')" />
             </div>
             <div class="field">
-              <label>应用密码</label>
-              <input v-model="webdavPass" type="password" placeholder="坚果云请使用应用密码" />
+              <label>{{ t('sync.webdavPassLabel') }}</label>
+              <input v-model="webdavPass" type="password" :placeholder="t('sync.webdavPassPlaceholder')" />
             </div>
           </div>
           <div class="field">
-            <label>远端文件名</label>
+            <label>{{ t('sync.remoteFileLabel') }}</label>
             <input v-model="webdavFile" class="mono" placeholder="sshys-vault.enc" />
           </div>
         </template>
@@ -401,69 +426,73 @@ async function runAction(action: SyncAction) {
         <template v-if="providerType === 'github'">
           <div class="field-grid">
             <div class="field">
-              <label>Owner / 用户名</label>
+              <label>{{ t('sync.ghOwnerLabel') }}</label>
               <input v-model="ghOwner" class="mono" placeholder="your-name" />
             </div>
             <div class="field">
-              <label>私有仓库名</label>
+              <label>{{ t('sync.ghRepoLabel') }}</label>
               <input v-model="ghRepo" class="mono" placeholder="sshys-vault" />
             </div>
           </div>
           <div class="field-grid">
             <div class="field">
-              <label>分支</label>
+              <label>{{ t('sync.ghBranchLabel') }}</label>
               <input v-model="ghBranch" class="mono" placeholder="main" />
             </div>
             <div class="field">
-              <label>文件路径</label>
+              <label>{{ t('sync.ghPathLabel') }}</label>
               <input v-model="ghPath" class="mono" placeholder="sshys-vault.enc" />
             </div>
           </div>
           <div class="field">
-            <label>Personal Access Token (repo 权限)</label>
+            <label>{{ t('sync.ghTokenLabel') }}</label>
             <input v-model="ghToken" type="password" class="mono" placeholder="ghp_..." />
           </div>
         </template>
 
         <template v-if="providerType === 'gitee'">
           <div class="hint" style="line-height: 1.5">
-            首次同步推荐留空「片段 ID」，系统会自动新建一份<strong>私密 Gitee 代码片段</strong>专门保存 sshys 的 E2EE 加密库；也会自动拦截含 Tabby 配置的片段，绝不破坏原有同步文件。
+            {{ t('sync.giteeHintLead') }}<strong>{{ t('sync.giteeHintStrong') }}</strong>{{ t('sync.giteeHintEnd') }}
           </div>
           <div class="field-grid">
             <div class="field">
-              <label>Gitee 片段 ID 或链接（留空自动新建）</label>
-              <input v-model="giteeGistId" class="mono" placeholder="留空自动新建私密片段" />
+              <label>{{ t('sync.giteeGistIdLabel') }}</label>
+              <input v-model="giteeGistId" class="mono" :placeholder="t('sync.giteeGistIdPlaceholder')" />
             </div>
             <div class="field">
-              <label>远端文件名</label>
+              <label>{{ t('sync.remoteFileLabel') }}</label>
               <input v-model="giteeFile" class="mono" placeholder="sshys-vault.enc" />
             </div>
           </div>
           <div class="field">
-            <label>Gitee 私人令牌（需勾选 gists 权限）</label>
-            <input v-model="giteeToken" type="password" class="mono" placeholder="粘贴 Gitee Personal Access Token" />
+            <label>{{ t('sync.giteeTokenLabel') }}</label>
+            <input v-model="giteeToken" type="password" class="mono" :placeholder="t('sync.giteeTokenPlaceholder')" />
           </div>
         </template>
 
         <label class="toggle-row">
           <input v-model="syncSecrets" type="checkbox" />
-          <span>同时加密同步主机密码与私钥口令（关闭则仅同步主机清单）</span>
+          <span>{{ t('sync.syncSecrets') }}</span>
         </label>
 
         <div v-if="providerType !== 'none'" class="field">
-          <label>加密主密码（多台设备必须一致，忘记无法恢复）</label>
-          <input v-model="masterPassword" type="password" placeholder="输入主密码以加解密 vault" />
+          <label>{{ t('sync.masterPasswordLabel') }}</label>
+          <input v-model="masterPassword" type="password" :placeholder="t('sync.masterPasswordPlaceholder')" />
+          <label class="toggle-row" style="margin-top: 2px">
+            <input v-model="saveMasterPassword" type="checkbox" />
+            <span>{{ t('sync.saveMasterPassword') }}</span>
+          </label>
           <span class="hint">
-            加密上传/合并要求至少 12 个字符、非纯数字且不过度重复；下载解密兼容历史上更短的主密码。
+            {{ t('sync.masterPasswordHint') }}
           </span>
         </div>
 
         <!-- Common Sync Actions Panel -->
         <div v-if="providerType !== 'none'" class="actions-panel">
           <div class="actions-title">
-            <span>常用同步操作</span>
+            <span>{{ t('sync.actionsTitle') }}</span>
             <span v-if="lastSyncedAt" class="hint">
-              上次同步：{{ new Date(lastSyncedAt).toLocaleString() }}
+              {{ t('sync.lastSynced', { time: formatDateTime(lastSyncedAt) }) }}
             </span>
           </div>
           <div class="actions-grid">
@@ -474,8 +503,8 @@ async function runAction(action: SyncAction) {
             >
               <RefreshCw :size="14" :class="{ spin: busyAction === 'merge' }" />
               <span class="action-text">
-                <strong>{{ busyAction === 'merge' ? '合并同步中...' : '智能合并同步' }}</strong>
-                <small>按时间合并并上传</small>
+                <strong>{{ busyAction === 'merge' ? t('sync.actionMergeBusy') : t('sync.actionMerge') }}</strong>
+                <small>{{ t('sync.actionMergeDesc') }}</small>
               </span>
             </button>
 
@@ -486,8 +515,8 @@ async function runAction(action: SyncAction) {
             >
               <CloudUpload :size="14" :class="{ spin: busyAction === 'upload' }" />
               <span class="action-text">
-                <strong>{{ busyAction === 'upload' ? '上传中...' : '上传覆盖远端' }}</strong>
-                <small>仅以本地覆盖远端</small>
+                <strong>{{ busyAction === 'upload' ? t('sync.actionUploadBusy') : t('sync.actionUpload') }}</strong>
+                <small>{{ t('sync.actionUploadDesc') }}</small>
               </span>
             </button>
 
@@ -498,8 +527,8 @@ async function runAction(action: SyncAction) {
             >
               <CloudDownload :size="14" :class="{ spin: busyAction === 'download_merge' }" />
               <span class="action-text">
-                <strong>{{ busyAction === 'download_merge' ? '下载中...' : '下载合并本地' }}</strong>
-                <small>仅拉取合并，不上传</small>
+                <strong>{{ busyAction === 'download_merge' ? t('sync.actionDownloadMergeBusy') : t('sync.actionDownloadMerge') }}</strong>
+                <small>{{ t('sync.actionDownloadMergeDesc') }}</small>
               </span>
             </button>
 
@@ -510,8 +539,8 @@ async function runAction(action: SyncAction) {
             >
               <RotateCcw :size="14" :class="{ spin: busyAction === 'download_overwrite' }" />
               <span class="action-text">
-                <strong>{{ busyAction === 'download_overwrite' ? '覆盖中...' : '下载覆盖本地' }}</strong>
-                <small>用远端替换本地配置</small>
+                <strong>{{ busyAction === 'download_overwrite' ? t('sync.actionDownloadOverwriteBusy') : t('sync.actionDownloadOverwrite') }}</strong>
+                <small>{{ t('sync.actionDownloadOverwriteDesc') }}</small>
               </span>
             </button>
           </div>
@@ -522,14 +551,14 @@ async function runAction(action: SyncAction) {
           <div class="confirm-head">
             <AlertTriangle :size="15" style="flex-shrink: 0" />
             <span>
-              确认用本地当前配置（共 <strong>{{ hostCount }}</strong> 台主机）直接覆盖远端同步文件？远端独有的主机将被移除。
-              <template v-if="!syncSecrets">当前未勾选「同时加密同步密码」，本次上传不会包含主机密码/口令。</template>
+              {{ t('sync.confirmUploadPre') }}<strong>{{ hostCount }}</strong>{{ t('sync.confirmUploadPost') }}
+              <template v-if="!syncSecrets">{{ t('sync.confirmUploadNoSecrets') }}</template>
             </span>
           </div>
           <div class="confirm-actions">
-            <button class="btn" :disabled="busy" @click="clearPendingConfirm">取消</button>
+            <button class="btn" :disabled="busy" @click="clearPendingConfirm">{{ t('common.cancel') }}</button>
             <button class="btn btn-primary" :disabled="busy" @click="runAction('upload')">
-              确认上传并覆盖远端
+              {{ t('sync.confirmUploadBtn') }}
             </button>
           </div>
         </div>
@@ -539,23 +568,21 @@ async function runAction(action: SyncAction) {
           <div class="confirm-head">
             <AlertTriangle :size="15" style="flex-shrink: 0" />
             <span>
-              高风险操作：将从远端下载并<strong>完全替换本地全部 {{ hostCount }} 台主机与命令片段</strong>
-              <template v-if="syncSecrets">，同时覆盖对应钥匙串密码并清理远端不存在主机的凭据</template>
-              （本地原配置会自动备份到 <code>backups/</code> 目录）。
+              {{ t('sync.confirmOverwritePre') }}<strong>{{ t('sync.confirmOverwriteStrong', { count: hostCount }) }}</strong><template v-if="syncSecrets">{{ t('sync.confirmOverwriteSecrets') }}</template>{{ t('sync.confirmOverwriteBackupPre') }}<code>backups/</code>{{ t('sync.confirmOverwriteBackupPost') }}
             </span>
           </div>
           <label class="confirm-check">
             <input v-model="overwriteConfirmed" type="checkbox" />
-            <span>我已知晓，确认用远端配置覆盖本地</span>
+            <span>{{ t('sync.confirmOverwriteCheck') }}</span>
           </label>
           <div class="confirm-actions">
-            <button class="btn" :disabled="busy" @click="clearPendingConfirm">取消</button>
+            <button class="btn" :disabled="busy" @click="clearPendingConfirm">{{ t('common.cancel') }}</button>
             <button
               class="btn btn-danger"
               :disabled="busy || !overwriteConfirmed"
               @click="runAction('download_overwrite')"
             >
-              确认覆盖本地
+              {{ t('sync.confirmOverwriteBtn') }}
             </button>
           </div>
         </div>
@@ -566,9 +593,9 @@ async function runAction(action: SyncAction) {
 
       <div class="modal-footer">
         <button class="btn" :disabled="busy" @click="saveOnly">
-          {{ busyAction === 'save' ? '保存中...' : '仅保存配置' }}
+          {{ busyAction === 'save' ? t('sync.saving') : t('sync.saveOnly') }}
         </button>
-        <button class="btn" :disabled="busy" @click="handleClose">关闭</button>
+        <button class="btn" :disabled="busy" @click="handleClose">{{ t('common.close') }}</button>
       </div>
     </div>
   </div>

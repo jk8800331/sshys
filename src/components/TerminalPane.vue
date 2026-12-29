@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
@@ -7,6 +7,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Minus, Palette, Plus, RotateCw } from 'lucide-vue-next'
 import { api } from '@/api/sshys'
+import { t } from '@/i18n'
 import {
   appearance,
   resolveTerminalTheme,
@@ -51,7 +52,63 @@ let sessionId: string | null = null
 let isConnecting = false
 let reconnectPending = false
 let intentionalDisconnect = false
+let isPastingNow = false
+const UNDO_PASTE_WINDOW_MS = 15000
+let lastUndoablePaste: { count: number; at: number } | null = null
+const pendingPasteText = ref<string | null>(null)
+const pastePreviewRef = ref<HTMLTextAreaElement | null>(null)
+const pendingPasteLineCount = computed(() =>
+  pendingPasteText.value ? pendingPasteText.value.split(/\r\n|\r|\n/).length : 0
+)
+const pendingPasteCharCount = computed(() =>
+  pendingPasteText.value ? Array.from(pendingPasteText.value).length : 0
+)
 const encoder = new TextEncoder()
+
+function sendPaste(text: string) {
+  if (!term || !text) return
+  if (!sessionId && reconnectPending && !isConnecting) return
+  const isSingleLine = !/[\r\n]/.test(text)
+  isPastingNow = true
+  try {
+    term.paste(text)
+  } finally {
+    isPastingNow = false
+  }
+  if (isSingleLine && sessionId) {
+    const count = Array.from(text).length
+    lastUndoablePaste = count > 0 ? { count, at: Date.now() } : null
+  } else {
+    lastUndoablePaste = null
+  }
+}
+
+function handlePasteText(text: string) {
+  if (!text || !term) return
+  if (!sessionId && reconnectPending && !isConnecting) return
+  if (appearance.confirmMultilinePaste && /[\r\n]/.test(text)) {
+    pendingPasteText.value = text
+    nextTick(() => {
+      pastePreviewRef.value?.focus()
+    })
+    return
+  }
+  sendPaste(text)
+}
+
+function confirmPendingPaste() {
+  const text = pendingPasteText.value
+  pendingPasteText.value = null
+  if (text) {
+    sendPaste(text)
+  }
+  term?.focus()
+}
+
+function cancelPendingPaste() {
+  pendingPasteText.value = null
+  term?.focus()
+}
 
 function clearBlankSelection() {
   if (!term) return
@@ -83,7 +140,7 @@ async function connect() {
   term.reset()
   const safeTitle = stripTerminalControl(props.tab.title)
   const safeSub = stripTerminalControl(props.tab.subtitle)
-  term.writeln(`\x1b[36m[sshys]\x1b[0m 正在连接 ${safeTitle} (${safeSub})...`)
+  term.writeln(`\x1b[36m[sshys]\x1b[0m ${t('terminal.connecting', { title: safeTitle, subtitle: safeSub })}`)
   emit('status', { status: 'connecting', error: undefined, sessionId: null })
 
   try {
@@ -97,8 +154,8 @@ async function connect() {
   } catch (err) {
     const message = stripTerminalControl(String(err)).replace(/\r?\n/g, '\r\n')
     reconnectPending = true
-    term.writeln(`\r\n\x1b[31m[sshys] 连接失败: ${message}\x1b[0m`)
-    term.writeln(`\x1b[33m[sshys] 按任意键重新连接...\x1b[0m`)
+    term.writeln(`\r\n\x1b[31m[sshys] ${t('terminal.connectFailed', { error: message })}\x1b[0m`)
+    term.writeln(`\x1b[33m[sshys] ${t('terminal.pressAnyKeyReconnect')}\x1b[0m`)
     emit('status', { status: 'error', error: String(err), sessionId: null })
     term.focus()
   } finally {
@@ -147,6 +204,7 @@ function isLastRowOrEmpty(e: MouseEvent): boolean {
 }
 
 function handlePointerDown(e: MouseEvent) {
+  lastUndoablePaste = null
   if (!term || e.button !== 0) return
   if (isLastRowOrEmpty(e)) {
     term.clearSelection()
@@ -166,6 +224,46 @@ function handleMouseMove(e: MouseEvent) {
     // If no button is pressed (hover/single-finger slide), clear any stray blank selection
     term.clearSelection()
     window.getSelection()?.removeAllRanges()
+  }
+}
+
+function handleContainerPaste(e: ClipboardEvent) {
+  if (!props.active || !term) return
+  const target = e.target as HTMLElement | null
+  if (target?.closest('.paste-preview-input')) return
+  const text = e.clipboardData?.getData('text/plain')
+  if (!text) return
+  e.preventDefault()
+  e.stopPropagation()
+  handlePasteText(text)
+}
+
+function handleWindowPaste(e: ClipboardEvent) {
+  if (!props.active || !term) return
+  const target = e.target as HTMLElement | null
+  // Ignore pastes targeting other inputs/textareas/modals (including the paste preview editor)
+  if (target && target !== term.textarea && target.closest('input, textarea, [contenteditable="true"]')) {
+    return
+  }
+  // Container capture handler already processed events inside containerRef
+  if (containerRef.value && target && containerRef.value.contains(target)) {
+    return
+  }
+  const text = e.clipboardData?.getData('text/plain')
+  if (text) {
+    e.preventDefault()
+    handlePasteText(text)
+    if (!pendingPasteText.value) term.focus()
+  }
+}
+
+function handleWindowFocus() {
+  if (!props.active || !term || pendingPasteText.value !== null) return
+  const active = document.activeElement as HTMLElement | null
+  const isOtherEditable =
+    active && active !== term.textarea && active.closest('input, textarea, select, [contenteditable="true"]')
+  if (!isOtherEditable && !document.querySelector('.modal-backdrop')) {
+    term.focus()
   }
 }
 
@@ -212,19 +310,54 @@ onMounted(async () => {
 
   term.attachCustomKeyEventHandler((ev) => {
     if (ev.type !== 'keydown') return true
+    const key = ev.key.toLowerCase()
     if (reconnectPending && !isConnecting) {
       // Allow copying selected text without triggering reconnect
-      const isCopy = (ev.metaKey || (ev.ctrlKey && ev.shiftKey)) && ev.key.toLowerCase() === 'c'
+      const isCopy = (ev.metaKey || (ev.ctrlKey && ev.shiftKey)) && key === 'c'
       const isModifierOnly = ['Shift', 'Control', 'Alt', 'Meta', 'CapsLock'].includes(ev.key)
       if (isCopy || isModifierOnly) return true
       ev.preventDefault()
       connect()
       return false
     }
+    // Ctrl+Shift+Z retracts an immediately-preceding single-line paste (does not interfere with Ctrl+Z or ESC)
+    if (
+      ev.ctrlKey &&
+      ev.shiftKey &&
+      !ev.altKey &&
+      !ev.metaKey &&
+      key === 'z' &&
+      lastUndoablePaste &&
+      Date.now() - lastUndoablePaste.at < UNDO_PASTE_WINDOW_MS &&
+      sessionId
+    ) {
+      ev.preventDefault()
+      const count = lastUndoablePaste.count
+      lastUndoablePaste = null
+      isPastingNow = true
+      try {
+        api.sshWrite(sessionId, encoder.encode('\x7f'.repeat(count))).catch(() => {})
+      } finally {
+        isPastingNow = false
+      }
+      return false
+    }
+    // Let WebView2/Chromium handle Ctrl+V, Ctrl+Shift+V, Shift+Insert, and Windows Win+V
+    // (which injects a synthetic Ctrl+V) via the native `paste` event instead of letting
+    // xterm.js emit ^V (\x16) and call preventDefault().
+    const isPasteKey =
+      (ev.ctrlKey && !ev.altKey && !ev.metaKey && key === 'v') ||
+      (ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey && ev.key === 'Insert')
+    if (isPasteKey) {
+      return false
+    }
     return true
   })
 
   term.onData((data) => {
+    if (!isPastingNow && lastUndoablePaste) {
+      lastUndoablePaste = null
+    }
     if (sessionId) {
       api.sshWrite(sessionId, encoder.encode(data)).catch(() => {})
     } else if (reconnectPending && !isConnecting) {
@@ -236,13 +369,18 @@ onMounted(async () => {
   containerRef.value.addEventListener('mousedown', handlePointerDown, { capture: true })
   containerRef.value.addEventListener('mousemove', handleMouseMove, { passive: false })
   containerRef.value.addEventListener('wheel', handleWheel, { passive: true })
+  containerRef.value.addEventListener('paste', handleContainerPaste, { capture: true })
+  window.addEventListener('paste', handleWindowPaste)
+  window.addEventListener('focus', handleWindowFocus)
 
   unlistenClosed = await listen<{ sessionId: string }>('ssh:session-closed', (event) => {
     if (sessionId && event.payload.sessionId === sessionId) {
       sessionId = null
+      lastUndoablePaste = null
+      pendingPasteText.value = null
       if (!intentionalDisconnect) {
         reconnectPending = true
-        term?.writeln('\r\n\x1b[33m[sshys] 连接已中断，按任意键重新连接...\x1b[0m')
+        term?.writeln(`\r\n\x1b[33m[sshys] ${t('terminal.disconnected')}\x1b[0m`)
         emit('status', { status: 'closed', sessionId: null })
         term?.focus()
       }
@@ -252,7 +390,16 @@ onMounted(async () => {
   resizeObserver = new ResizeObserver(() => handleResize())
   resizeObserver.observe(containerRef.value)
 
-  connect()
+  if (props.tab.lazyConnect && !props.active) {
+    reconnectPending = true
+    const safeTitle = stripTerminalControl(props.tab.title)
+    const safeSub = stripTerminalControl(props.tab.subtitle)
+    term.writeln(`\x1b[36m[sshys]\x1b[0m ${t('terminal.restoredStandby', { title: safeTitle, subtitle: safeSub })}`)
+    emit('status', { status: 'closed', sessionId: null })
+  } else {
+    emit('status', { lazyConnect: false })
+    connect()
+  }
 })
 
 watch(
@@ -284,6 +431,13 @@ watch(
   () => props.active,
   (isActive) => {
     if (isActive) {
+      if (props.tab.lazyConnect && !sessionId && !isConnecting) {
+        emit('status', { lazyConnect: false })
+        requestAnimationFrame(() => {
+          connect()
+        })
+        return
+      }
       requestAnimationFrame(() => {
         handleResize()
         term?.focus()
@@ -300,6 +454,11 @@ onBeforeUnmount(() => {
   containerRef.value?.removeEventListener('mousedown', handlePointerDown, { capture: true })
   containerRef.value?.removeEventListener('mousemove', handleMouseMove)
   containerRef.value?.removeEventListener('wheel', handleWheel)
+  containerRef.value?.removeEventListener('paste', handleContainerPaste, { capture: true })
+  window.removeEventListener('paste', handleWindowPaste)
+  window.removeEventListener('focus', handleWindowFocus)
+  lastUndoablePaste = null
+  pendingPasteText.value = null
   if (sessionId) {
     intentionalDisconnect = true
     api.sshDisconnect(sessionId).catch(() => {})
@@ -323,33 +482,57 @@ onBeforeUnmount(() => {
         <span>{{ tab.subtitle }}</span>
       </div>
       <div class="term-controls">
-        <label class="theme-picker" title="为当前主机设置并记住专属终端配色">
+        <label class="theme-picker" :title="t('terminal.themePickerTitle')">
           <Palette :size="12" />
           <select v-model="tabThemeOverride" class="mini-select" @change="onThemeChange">
-            <option value="follow-ui">跟随全局</option>
-            <option v-for="t in THEMES" :key="t.id" :value="t.id">
-              {{ t.name }}
+            <option value="follow-ui">{{ t('common.followGlobal') }}</option>
+            <option v-for="th in THEMES" :key="th.id" :value="th.id">
+              {{ th.name }}
             </option>
           </select>
         </label>
-        <div class="font-stepper" title="调整终端字号">
+        <div class="font-stepper" :title="t('terminal.fontSizeTitle')">
           <button class="mini-btn" @click="stepFontSize(-0.5)"><Minus :size="11" /></button>
           <span class="mono fsize">{{ appearance.fontSize }}</span>
           <button class="mini-btn" @click="stepFontSize(0.5)"><Plus :size="11" /></button>
         </div>
-        <button class="mini-btn" title="重新连接" @click="connect">
+        <button class="mini-btn" :title="t('terminal.reconnect')" @click="connect">
           <RotateCw :size="12" />
         </button>
       </div>
     </div>
 
     <div v-if="tab.status === 'error'" class="term-banner">
-      <span>连接失败：{{ tab.error }}</span>
+      <span>{{ t('terminal.bannerError', { error: tab.error ?? '' }) }}</span>
       <button class="btn btn-primary" @click="connect">
-        <RotateCw :size="13" /> 重新连接
+        <RotateCw :size="13" /> {{ t('terminal.reconnect') }}
       </button>
     </div>
     <div ref="containerRef" class="term-host"></div>
+
+    <div v-if="pendingPasteText !== null" class="paste-confirm-bar">
+      <div class="paste-confirm-head">
+        <strong>{{ t('terminal.pasteConfirmTitle', { lines: pendingPasteLineCount, chars: pendingPasteCharCount }) }}</strong>
+        <span class="paste-warn">{{ t('terminal.pasteConfirmWarn') }}</span>
+      </div>
+      <textarea
+        ref="pastePreviewRef"
+        v-model="pendingPasteText"
+        class="paste-preview-input mono"
+        rows="4"
+        spellcheck="false"
+        @keydown.esc.prevent.stop="cancelPendingPaste"
+        @keydown.ctrl.enter.prevent.stop="confirmPendingPaste"
+        @keydown.meta.enter.prevent.stop="confirmPendingPaste"
+      ></textarea>
+      <div class="paste-confirm-foot">
+        <span class="hint">{{ t('terminal.pasteConfirmHint') }}</span>
+        <div class="paste-confirm-actions">
+          <button class="btn" @click="cancelPendingPaste">{{ t('terminal.pasteCancel') }}</button>
+          <button class="btn btn-primary" @click="confirmPendingPaste">{{ t('terminal.pasteConfirm') }}</button>
+        </div>
+      </div>
+    </div>
   </div>
 </template>
 
@@ -476,6 +659,11 @@ onBeforeUnmount(() => {
   overscroll-behavior: contain;
 }
 
+.term-host :deep(.xterm-helper-textarea) {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
 .term-banner {
   display: flex;
   align-items: center;
@@ -488,5 +676,62 @@ onBeforeUnmount(() => {
   border: 1px solid rgba(248, 113, 113, 0.35);
   color: var(--danger);
   font-size: 12px;
+}
+
+.paste-confirm-bar {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5);
+}
+
+.paste-confirm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.paste-warn {
+  font-size: 11.5px;
+  color: var(--warn);
+}
+
+.paste-preview-input {
+  width: 100%;
+  resize: vertical;
+  max-height: 180px;
+  min-height: 64px;
+  font-size: 12px;
+  line-height: 1.45;
+  background: var(--bg-input);
+  color: var(--text-primary);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 7px 9px;
+}
+
+.paste-confirm-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.paste-confirm-actions {
+  display: flex;
+  gap: 8px;
 }
 </style>

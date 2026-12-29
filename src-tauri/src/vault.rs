@@ -20,6 +20,7 @@ const BOUND_SECRET_PREFIX: &str = "sshys-bound-secret-v1:";
 pub const SYNC_KEY_WEBDAV: &str = "sync:webdav";
 pub const SYNC_KEY_GITHUB: &str = "sync:github";
 pub const SYNC_KEY_GITEE: &str = "sync:gitee";
+pub const SYNC_KEY_MASTER: &str = "sync:master";
 
 #[derive(Clone, Copy, Debug)]
 pub enum HostSecretKind {

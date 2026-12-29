@@ -12,6 +12,8 @@ import type {
   SyncAction,
   SyncSettings,
   SyncSummary,
+  TrayMenuLabels,
+  TrayRecentHost,
 } from '@/types'
 
 export const api = {
@@ -93,4 +95,9 @@ export const api = {
   syncNow: (masterPassword: string) => invoke<SyncSummary>('sync_now', { masterPassword }),
   runSyncAction: (masterPassword: string, action: SyncAction) =>
     invoke<SyncSummary>('run_sync_action', { masterPassword, action }),
+
+  // Window / System Tray
+  setCloseToTray: (enabled: boolean) => invoke<void>('set_close_to_tray', { enabled }),
+  updateTrayRecent: (labels: TrayMenuLabels, items: TrayRecentHost[]) =>
+    invoke<void>('update_tray_recent', { labels, items }),
 }

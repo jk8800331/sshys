@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { open, save } from '@tauri-apps/plugin-dialog'
+import { confirm, open, save } from '@tauri-apps/plugin-dialog'
 import {
   ArrowUp,
   Download,
@@ -12,6 +12,7 @@ import {
   Upload,
 } from 'lucide-vue-next'
 import { api } from '@/api/sshys'
+import { formatDateTime, t } from '@/i18n'
 import type { HostView, SftpEntry } from '@/types'
 
 const props = defineProps<{
@@ -75,14 +76,14 @@ function goParent() {
 
 async function handleUpload() {
   if (!hostId.value) return
-  const picked = await open({ multiple: false, directory: false, title: '选择要上传的本地文件' })
+  const picked = await open({ multiple: false, directory: false, title: t('sftp.uploadDialogTitle') })
   if (!picked || typeof picked !== 'string') return
   loading.value = true
   errorMsg.value = ''
-  statusMsg.value = '正在上传...'
+  statusMsg.value = t('sftp.uploading')
   try {
     const remotePath = await api.sftpUpload(hostId.value, picked, currentPath.value)
-    statusMsg.value = `上传成功：${remotePath}`
+    statusMsg.value = t('sftp.uploaded', { path: remotePath })
     await loadDir(currentPath.value)
   } catch (err) {
     errorMsg.value = String(err)
@@ -93,14 +94,14 @@ async function handleUpload() {
 
 async function handleDownload(entry: SftpEntry) {
   if (!hostId.value || entry.isDir) return
-  const target = await save({ defaultPath: entry.name, title: '保存到本地' })
+  const target = await save({ defaultPath: entry.name, title: t('sftp.downloadDialogTitle') })
   if (!target) return
   loading.value = true
   errorMsg.value = ''
-  statusMsg.value = `正在下载 ${entry.name}...`
+  statusMsg.value = t('sftp.downloading', { name: entry.name })
   try {
     const bytes = await api.sftpDownload(hostId.value, entry.path, target)
-    statusMsg.value = `下载完成：${entry.name} (${formatSize(bytes)})`
+    statusMsg.value = t('sftp.downloaded', { name: entry.name, size: formatSize(bytes) })
   } catch (err) {
     errorMsg.value = String(err)
   } finally {
@@ -110,7 +111,7 @@ async function handleDownload(entry: SftpEntry) {
 
 async function handleMkdir() {
   if (!hostId.value) return
-  const dirName = window.prompt('请输入新建目录名称：')
+  const dirName = window.prompt(t('sftp.mkdirPrompt'))
   if (!dirName || !dirName.trim()) return
   const remotePath =
     currentPath.value === '/' ? `/${dirName.trim()}` : `${currentPath.value}/${dirName.trim()}`
@@ -124,7 +125,10 @@ async function handleMkdir() {
 
 async function handleDelete(entry: SftpEntry) {
   if (!hostId.value) return
-  if (!window.confirm(`确认删除远端${entry.isDir ? '目录' : '文件'}「${entry.name}」？`)) return
+  const msg = entry.isDir
+    ? t('sftp.deleteConfirmDir', { name: entry.name })
+    : t('sftp.deleteConfirmFile', { name: entry.name })
+  if (!(await confirm(msg))) return
   try {
     await api.sftpRemove(hostId.value, entry.path, entry.isDir)
     await loadDir(currentPath.value)
@@ -138,13 +142,13 @@ async function handleDelete(entry: SftpEntry) {
   <div class="panel">
     <div class="toolbar">
       <select v-model="hostId" class="host-select">
-        <option value="" disabled>选择目标主机...</option>
+        <option value="" disabled>{{ t('sftp.selectHostPlaceholder') }}</option>
         <option v-for="h in hosts" :key="h.id" :value="h.id">
           {{ h.name }} ({{ h.hostname }})
         </option>
       </select>
 
-      <button class="btn" :disabled="!hostId || loading" @click="goParent" title="上级目录">
+      <button class="btn" :disabled="!hostId || loading" @click="goParent" :title="t('sftp.parentDir')">
         <ArrowUp :size="14" />
       </button>
 
@@ -156,13 +160,13 @@ async function handleDelete(entry: SftpEntry) {
       />
 
       <button class="btn" :disabled="!hostId || loading" @click="loadDir(pathInput)">
-        <RefreshCw :size="14" :class="{ spin: loading }" /> 刷新
+        <RefreshCw :size="14" :class="{ spin: loading }" /> {{ t('common.refresh') }}
       </button>
       <button class="btn" :disabled="!hostId || loading" @click="handleMkdir">
-        <FolderPlus :size="14" /> 新建目录
+        <FolderPlus :size="14" /> {{ t('sftp.newFolder') }}
       </button>
       <button class="btn btn-primary" :disabled="!hostId || loading" @click="handleUpload">
-        <Upload :size="14" /> 上传文件
+        <Upload :size="14" /> {{ t('sftp.uploadFile') }}
       </button>
     </div>
 
@@ -170,17 +174,17 @@ async function handleDelete(entry: SftpEntry) {
     <div v-else-if="statusMsg" class="notice notice-ok">{{ statusMsg }}</div>
 
     <div v-if="!currentHost" class="empty">
-      请选择一台主机浏览 SFTP 文件
+      {{ t('sftp.emptyHost') }}
     </div>
 
     <div v-else class="table-wrap">
       <table>
         <thead>
           <tr>
-            <th>名称</th>
-            <th style="width: 110px">大小</th>
-            <th style="width: 180px">修改时间</th>
-            <th style="width: 110px; text-align: right">操作</th>
+            <th>{{ t('sftp.colName') }}</th>
+            <th style="width: 110px">{{ t('sftp.colSize') }}</th>
+            <th style="width: 180px">{{ t('sftp.colModified') }}</th>
+            <th style="width: 110px; text-align: right">{{ t('sftp.colActions') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -197,24 +201,24 @@ async function handleDelete(entry: SftpEntry) {
             </td>
             <td class="mono muted">{{ e.isDir ? '-' : formatSize(e.size) }}</td>
             <td class="mono muted">
-              {{ e.modified ? new Date(e.modified * 1000).toLocaleString() : '-' }}
+              {{ e.modified ? formatDateTime(e.modified * 1000) : '-' }}
             </td>
             <td class="ops">
               <button
                 v-if="!e.isDir"
                 class="btn-icon"
-                title="下载"
+                :title="t('sftp.download')"
                 @click="handleDownload(e)"
               >
                 <Download :size="14" />
               </button>
-              <button class="btn-icon danger" title="删除" @click="handleDelete(e)">
+              <button class="btn-icon danger" :title="t('common.delete')" @click="handleDelete(e)">
                 <Trash2 :size="14" />
               </button>
             </td>
           </tr>
           <tr v-if="!entries.length && !loading">
-            <td colspan="4" class="empty-row">当前目录为空</td>
+            <td colspan="4" class="empty-row">{{ t('sftp.emptyDir') }}</td>
           </tr>
         </tbody>
       </table>
