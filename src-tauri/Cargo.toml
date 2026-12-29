@@ -1,0 +1,60 @@
+[package]
+name = "sshys"
+version = "0.1.0"
+description = "Cross-platform SSH, SFTP, Batch Execution, Monitoring & E2EE Sync client"
+authors = ["sshys"]
+edition = "2021"
+
+[lib]
+name = "sshys_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+serde_yaml_ng = "0.10"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs", "net"] }
+futures = "0.3"
+async-trait = "0.1"
+thiserror = "2"
+
+# SSH / SFTP (pure Rust, cross-platform macOS / Windows / Linux)
+# Pin to a release that includes the SSH transport hardening fixes and enable only
+# modern algorithms/backends. In particular, do not re-enable legacy CBC/SHA-1 or
+# compression without reviewing the current RustSec advisories.
+russh = { version = "0.67.1", default-features = false, features = [
+    "ring",
+    "cipher-aes-gcm",
+    "cipher-aes-ctr",
+    "kex-dh",
+    "kex-ecdh",
+    "key-ecdsa",
+    "key-rsa",
+    "key-encryption",
+] }
+russh-sftp = "2.4"
+
+# E2EE vault crypto
+argon2 = "0.5"
+aes-gcm = "0.10"
+rand = "0.8"
+base64 = "0.22"
+zeroize = "1"
+sha2 = "0.10"
+
+# OS native credential store (macOS Keychain / Windows Credential Manager / Linux Secret Service)
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
+
+# Sync providers (WebDAV / GitHub API / Local folder)
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+
+# Utilities
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
