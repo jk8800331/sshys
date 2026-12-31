@@ -155,6 +155,28 @@ pub struct HostUpsertInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct HostTestInput {
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: String,
+    pub hostname: String,
+    pub port: u16,
+    pub username: String,
+    pub auth_method: AuthMethod,
+    pub key_path: Option<String>,
+    pub proxy_jump: Option<String>,
+    pub password: Option<String>,
+    pub key_passphrase: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TestConnectionResult {
+    pub latency_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Snippet {
     pub id: String,
     pub name: String,

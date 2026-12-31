@@ -501,26 +501,30 @@ function onGlobalContextMenu(e: MouseEvent) {
 }
 
 function onGlobalPointerDown(e: MouseEvent) {
-  if (!tabMenu.value) return
+  if (!tabMenu.value && !groupMenu.value) return
   const target = e.target as HTMLElement | null
   if (!target?.closest('.tab-context-menu')) {
     closeTabMenu()
+    closeGroupMenu()
   }
 }
 
 function onGlobalKeydown(e: KeyboardEvent) {
-  if (e.key === 'Escape' && tabMenu.value) {
-    closeTabMenu()
+  if (e.key === 'Escape') {
+    if (tabMenu.value) closeTabMenu()
+    if (groupMenu.value) closeGroupMenu()
   }
 }
 
 function onWindowBlur() {
   closeTabMenu()
+  closeGroupMenu()
 }
 
 onMounted(async () => {
   window.addEventListener('resize', onWindowResize)
   window.addEventListener('resize', closeTabMenu)
+  window.addEventListener('resize', closeGroupMenu)
   window.addEventListener('blur', onWindowBlur)
   window.addEventListener('contextmenu', onGlobalContextMenu)
   window.addEventListener('pointerdown', onGlobalPointerDown)
@@ -574,6 +578,7 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   window.removeEventListener('resize', onWindowResize)
   window.removeEventListener('resize', closeTabMenu)
+  window.removeEventListener('resize', closeGroupMenu)
   window.removeEventListener('blur', onWindowBlur)
   window.removeEventListener('contextmenu', onGlobalContextMenu)
   window.removeEventListener('pointerdown', onGlobalPointerDown)
@@ -890,7 +895,23 @@ const tabMenuTab = computed(() =>
   tabMenu.value ? tabs.value.find((x) => x.tabId === tabMenu.value?.tabId) ?? null : null
 )
 
+const groupMenu = ref<{ group: string; hosts: HostView[]; x: number; y: number } | null>(null)
+
+function openGroupMenu(e: MouseEvent, group: string, list: HostView[]) {
+  closeTabMenu()
+  const menuW = 196
+  const menuH = 160
+  const x = Math.min(Math.max(6, e.clientX), Math.max(6, window.innerWidth - menuW - 6))
+  const y = Math.min(Math.max(6, e.clientY), Math.max(6, window.innerHeight - menuH - 6))
+  groupMenu.value = { group, hosts: list, x, y }
+}
+
+function closeGroupMenu() {
+  groupMenu.value = null
+}
+
 function openTabMenu(e: MouseEvent, tab: TerminalTab) {
+  closeGroupMenu()
   const menuW = 176
   const menuH = 264
   const x = Math.min(Math.max(6, e.clientX), Math.max(6, window.innerWidth - menuW - 6))
@@ -1219,6 +1240,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
               class="group-header"
               :title="isSearching ? t('sidebar.groupHeaderSearchTitle') : t('sidebar.groupHeaderTitle')"
               @click="toggleGroup(group)"
+              @contextmenu.prevent.stop="openGroupMenu($event, group, list)"
             >
               <ChevronRight
                 :size="13"
@@ -1491,6 +1513,52 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
           <Pin v-if="tab.pinned" :size="11" class="s-pin" />
           <button v-else class="s-close" @click.stop="closeTab(tab.tabId)"><X :size="12" /></button>
         </div>
+      </div>
+
+      <!-- Group context menu -->
+      <div
+        v-if="groupMenu"
+        class="tab-context-menu"
+        :style="{ left: `${groupMenu.x}px`, top: `${groupMenu.y}px` }"
+        @contextmenu.prevent.stop
+      >
+        <button
+          class="ctx-item"
+          @click="() => { const g = groupMenu!.group; closeGroupMenu(); startRenameGroup(g) }"
+        >
+          <Pencil :size="13" />
+          <span>{{ t('sidebar.renameGroup') }}</span>
+        </button>
+        <button
+          class="ctx-item"
+          @click="() => { const g = groupMenu!.group; closeGroupMenu(); openAddHost(g) }"
+        >
+          <Plus :size="13" />
+          <span>{{ t('sidebar.addHostInGroup') }}</span>
+        </button>
+        <button
+          class="ctx-item"
+          @click="() => { const { group: g, hosts: list } = groupMenu!; closeGroupMenu(); connectGroup(g, list) }"
+        >
+          <TerminalSquare :size="13" />
+          <span>{{ t('sidebar.openGroupTerminals') }}</span>
+        </button>
+        <div class="ctx-sep"></div>
+        <button
+          class="ctx-item"
+          :disabled="isSearching"
+          @click="() => { const g = groupMenu!.group; closeGroupMenu(); toggleGroup(g) }"
+        >
+          <ChevronsUpDown v-if="isGroupCollapsed(groupMenu.group)" :size="13" />
+          <ChevronsDownUp v-else :size="13" />
+          <span>
+            {{
+              isGroupCollapsed(groupMenu.group)
+                ? t('sidebar.expandGroup')
+                : t('sidebar.collapseGroup')
+            }}
+          </span>
+        </button>
       </div>
 
       <!-- Tab context menu -->

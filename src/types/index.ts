@@ -34,6 +34,23 @@ export interface HostUpsertInput {
   keyPassphrase?: string | null
 }
 
+export interface HostTestInput {
+  id?: string | null
+  name: string
+  hostname: string
+  port: number
+  username: string
+  authMethod: AuthMethod
+  keyPath?: string | null
+  proxyJump?: string | null
+  password?: string | null
+  keyPassphrase?: string | null
+}
+
+export interface TestConnectionResult {
+  latencyMs: number
+}
+
 export interface Snippet {
   id: string
   name: string

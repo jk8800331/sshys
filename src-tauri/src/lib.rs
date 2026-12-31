@@ -106,6 +106,7 @@ pub fn run() {
             commands::export_ssh_config,
             commands::get_default_tabby_config_path,
             commands::get_data_dir,
+            commands::test_host_connection,
             commands::ssh_connect,
             commands::respond_host_key,
             commands::ssh_write,

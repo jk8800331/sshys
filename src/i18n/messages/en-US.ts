@@ -48,6 +48,8 @@ export const enUS: Messages = {
   'sidebar.addHostInGroup': 'Add host to this group',
   'sidebar.renameGroup': 'Rename group',
   'sidebar.openGroupTerminals': 'Open all hosts in this group',
+  'sidebar.collapseGroup': 'Collapse group',
+  'sidebar.expandGroup': 'Expand group',
   'sidebar.authKey': 'SSH key authentication',
   'sidebar.authPasswordSaved': 'Password saved',
   'sidebar.noMatchingHosts': 'No matching hosts found',
@@ -195,6 +197,10 @@ export const enUS: Messages = {
     'Connection identity changed (host, port, username, jump host, auth method, or key path). Saving will clear the previously stored password/passphrase to prevent sending old credentials to a new target.',
   'hostModal.identityConfirm':
     'Connection identity changed (host/port/username/jump host/auth method/key). Saving will clear the stored password or key passphrase, and you will need to re-enter it for auto-login. Continue?',
+  'hostModal.testConnection': 'Test Connection',
+  'hostModal.testing': 'Testing...',
+  'hostModal.testSuccess': 'Connection succeeded and authenticated ({latency} ms)',
+  'hostModal.testFailed': 'Connection failed: {error}',
   'hostModal.save': 'Save Host',
 
   // Terminal pane

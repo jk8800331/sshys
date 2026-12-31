@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { confirm } from '@tauri-apps/plugin-dialog'
-import { X } from 'lucide-vue-next'
+import { CheckCircle2, Loader2, PlugZap, X, XCircle } from 'lucide-vue-next'
+import { api } from '@/api/sshys'
 import { DEFAULT_GROUP_NAME, displayGroupName, locale, t } from '@/i18n'
 import { THEMES } from '@/theme/themes'
 import type { AuthMethod, HostUpsertInput, HostView } from '@/types'
@@ -41,6 +42,23 @@ const terminalTheme = ref('follow-ui')
 const tagsText = ref('')
 const description = ref('')
 
+const testing = ref(false)
+const testResult = ref<{ ok: boolean; message: string } | null>(null)
+let testSeq = 0
+
+function resetTestState() {
+  testSeq += 1
+  testing.value = false
+  testResult.value = null
+}
+
+watch(
+  [hostname, port, username, authMethod, password, keyPath, keyPassphrase, proxyJump],
+  () => {
+    if (testResult.value) testResult.value = null
+  }
+)
+
 const identityChanged = computed(() => {
   const host = props.editing
   if (!host) return false
@@ -63,6 +81,7 @@ const identityChanged = computed(() => {
 watch(
   () => [props.visible, props.editing, props.defaultGroup] as const,
   ([vis, host, defGroup]) => {
+    resetTestState()
     if (!vis) {
       password.value = ''
       keyPassphrase.value = ''
@@ -100,6 +119,45 @@ watch(
   },
   { immediate: true }
 )
+
+async function handleTestConnection() {
+  if (!hostname.value.trim() || !username.value.trim() || testing.value) return
+  const seq = ++testSeq
+  testing.value = true
+  testResult.value = null
+  const parsedPort = Number(port.value)
+  const validPort =
+    Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : 22
+  try {
+    const res = await api.testHostConnection({
+      id: props.editing?.id ?? null,
+      name: name.value.trim() || hostname.value.trim(),
+      hostname: hostname.value.trim(),
+      port: validPort,
+      username: username.value.trim(),
+      authMethod: authMethod.value,
+      keyPath: authMethod.value === 'key' ? keyPath.value.trim() : null,
+      proxyJump: proxyJump.value.trim() || null,
+      password: authMethod.value === 'password' && password.value ? password.value : null,
+      keyPassphrase: authMethod.value === 'key' && keyPassphrase.value ? keyPassphrase.value : null,
+    })
+    if (seq !== testSeq) return
+    testResult.value = {
+      ok: true,
+      message: t('hostModal.testSuccess', { latency: res.latencyMs }),
+    }
+  } catch (err) {
+    if (seq !== testSeq) return
+    testResult.value = {
+      ok: false,
+      message: t('hostModal.testFailed', { error: String(err) }),
+    }
+  } finally {
+    if (seq === testSeq) {
+      testing.value = false
+    }
+  }
+}
 
 async function handleSubmit() {
   if (!name.value.trim() || !hostname.value.trim() || !username.value.trim()) return
@@ -253,8 +311,27 @@ async function handleSubmit() {
         <div v-if="identityChanged" class="identity-warning">
           {{ t('hostModal.identityWarning') }}
         </div>
+        <div
+          v-if="testResult"
+          class="test-result"
+          :class="testResult.ok ? 'test-result-ok' : 'test-result-err'"
+        >
+          <CheckCircle2 v-if="testResult.ok" :size="14" class="test-result-icon" />
+          <XCircle v-else :size="14" class="test-result-icon" />
+          <span>{{ testResult.message }}</span>
+        </div>
       </div>
       <div class="modal-footer">
+        <button
+          type="button"
+          class="btn test-conn-btn"
+          :disabled="!hostname.trim() || !username.trim() || testing"
+          @click="handleTestConnection"
+        >
+          <Loader2 v-if="testing" :size="14" class="spin" />
+          <PlugZap v-else :size="14" />
+          <span>{{ testing ? t('hostModal.testing') : t('hostModal.testConnection') }}</span>
+        </button>
         <button class="btn" @click="emit('close')">{{ t('common.cancel') }}</button>
         <button
           class="btn btn-primary"
@@ -305,5 +382,50 @@ async function handleSubmit() {
   color: var(--text-secondary);
   font-size: 11px;
   line-height: 1.5;
+}
+
+.test-conn-btn {
+  margin-right: auto;
+}
+
+.test-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.test-result-icon {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.test-result-ok {
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.test-result-err {
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.spin {
+  animation: host-modal-spin 0.9s linear infinite;
+}
+
+@keyframes host-modal-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
 }
 </style>

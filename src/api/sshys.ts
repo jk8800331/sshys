@@ -2,6 +2,7 @@ import { Channel, invoke } from '@tauri-apps/api/core'
 import type {
   BatchHostResult,
   HostStatus,
+  HostTestInput,
   HostUpsertInput,
   HostView,
   ImportMode,
@@ -12,6 +13,7 @@ import type {
   SyncAction,
   SyncSettings,
   SyncSummary,
+  TestConnectionResult,
   TrayMenuLabels,
   TrayRecentHost,
 } from '@/types'
@@ -53,6 +55,8 @@ export const api = {
   getDataDir: () => invoke<string>('get_data_dir'),
 
   // Terminal streaming (raw binary Channel)
+  testHostConnection: (input: HostTestInput) =>
+    invoke<TestConnectionResult>('test_host_connection', { input }),
   sshConnect: (hostId: string, cols: number, rows: number, onChunk: (chunk: Uint8Array) => void) => {
     const channel = new Channel<ArrayBuffer>()
     channel.onmessage = (msg) => {

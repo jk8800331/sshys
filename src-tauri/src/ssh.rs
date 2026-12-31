@@ -16,6 +16,7 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::{mpsc, oneshot, Mutex};
 use tokio::time::timeout;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::error::{AppError, AppResult};
 use crate::model::{AuthMethod, BatchHostResult, HostEntry, HostStatus};
@@ -337,15 +338,33 @@ fn ssh_config() -> Arc<client::Config> {
     Arc::new(config)
 }
 
-async fn authenticate(session: &mut Handle<ClientHandler>, host: &HostEntry) -> AppResult<()> {
+pub struct EphemeralAuth {
+    pub password: Option<Zeroizing<String>>,
+    pub key_passphrase: Option<Zeroizing<String>>,
+}
+
+async fn authenticate(
+    session: &mut Handle<ClientHandler>,
+    host: &HostEntry,
+    auth_override: Option<&EphemeralAuth>,
+) -> AppResult<()> {
     match host.auth_method {
         AuthMethod::Password => {
-            let pw = vault::get_host_password(host).ok_or_else(|| {
-                AppError::Ssh(format!(
-                    "主机 [{}] 没有与当前地址/账号匹配的已保存密码，请先编辑主机重新填入密码",
-                    host.name
-                ))
-            })?;
+            let owned_pw;
+            let pw = match auth_override {
+                Some(ov) => ov.password.as_deref().ok_or_else(|| {
+                    AppError::Ssh("请先输入登录密码（或保持连接身份不变以使用已保存密码）".into())
+                })?,
+                None => {
+                    owned_pw = vault::get_host_password(host).ok_or_else(|| {
+                        AppError::Ssh(format!(
+                            "主机 [{}] 没有与当前地址/账号匹配的已保存密码，请先编辑主机重新填入密码",
+                            host.name
+                        ))
+                    })?;
+                    &owned_pw
+                }
+            };
             let res = session.authenticate_password(&host.username, pw.as_str()).await?;
             if !res.success() {
                 return Err(AppError::Ssh("密码认证失败，请检查用户名或密码".into()));
@@ -358,8 +377,15 @@ async fn authenticate(session: &mut Handle<ClientHandler>, host: &HostEntry) -> 
                 .clone()
                 .unwrap_or_else(|| "~/.ssh/id_ed25519".to_string());
             let expanded = expand_tilde(&key_path);
-            let passphrase = vault::get_key_passphrase(host);
-            let key = load_secret_key(&expanded, passphrase.as_deref().map(|s| s.as_str()))
+            let owned_passphrase;
+            let passphrase = match auth_override {
+                Some(ov) => ov.key_passphrase.as_deref().map(String::as_str),
+                None => {
+                    owned_passphrase = vault::get_key_passphrase(host);
+                    owned_passphrase.as_deref().map(String::as_str)
+                }
+            };
+            let key = load_secret_key(&expanded, passphrase)
                 .map_err(|e| AppError::Ssh(format!("加载私钥失败 ({expanded}): {e}")))?;
             let hash_alg = session.best_supported_rsa_hash().await?.flatten();
             let res = session
@@ -377,6 +403,15 @@ pub async fn connect_host(
     host: &HostEntry,
     all_hosts: &[HostEntry],
     prompt: Option<HostKeyPrompt>,
+) -> AppResult<ConnectedSession> {
+    connect_host_with_auth(host, all_hosts, prompt, None).await
+}
+
+pub async fn connect_host_with_auth(
+    host: &HostEntry,
+    all_hosts: &[HostEntry],
+    prompt: Option<HostKeyPrompt>,
+    auth_override: Option<&EphemeralAuth>,
 ) -> AppResult<ConnectedSession> {
     let cfg = ssh_config();
     // Human host-key verification happens inside the handshake. Give the
@@ -459,7 +494,7 @@ pub async fn connect_host(
         (target_session, None)
     };
 
-    if let Err(e) = authenticate(&mut session, host).await {
+    if let Err(e) = authenticate(&mut session, host, auth_override).await {
         let _ = session.disconnect(russh::Disconnect::ByApplication, "", "en").await;
         if let Some(jump) = jump_handle {
             let _ = jump.disconnect(russh::Disconnect::ByApplication, "", "en").await;
@@ -488,11 +523,27 @@ async fn connect_direct(
         },
     )
     .await?;
-    if let Err(e) = authenticate(&mut session, host).await {
+    if let Err(e) = authenticate(&mut session, host, None).await {
         let _ = session.disconnect(russh::Disconnect::ByApplication, "", "en").await;
         return Err(e);
     }
     Ok(session)
+}
+
+/// Test SSH connectivity and authentication using optional in-memory credentials without persisting anything.
+pub async fn test_connection(
+    app: AppHandle,
+    host: &HostEntry,
+    all_hosts: &[HostEntry],
+    auth_override: &EphemeralAuth,
+    prompts: Arc<HostKeyPrompts>,
+) -> AppResult<u64> {
+    let started = Instant::now();
+    let prompt = HostKeyPrompt::new(app, prompts);
+    let connected = connect_host_with_auth(host, all_hosts, Some(prompt), Some(auth_override)).await?;
+    let latency_ms = started.elapsed().as_millis() as u64;
+    connected.disconnect().await;
+    Ok(latency_ms)
 }
 
 /// Start an interactive PTY session and stream raw bytes via Tauri v2 Channel with 6ms / 32KB coalescing.

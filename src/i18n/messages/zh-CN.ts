@@ -46,6 +46,8 @@ export const zhCN = {
   'sidebar.addHostInGroup': '在此分组新增主机',
   'sidebar.renameGroup': '重命名分组',
   'sidebar.openGroupTerminals': '打开此分组全部主机',
+  'sidebar.collapseGroup': '折叠分组',
+  'sidebar.expandGroup': '展开分组',
   'sidebar.authKey': '私钥认证',
   'sidebar.authPasswordSaved': '已保存密码',
   'sidebar.noMatchingHosts': '未找到匹配的主机',
@@ -190,6 +192,10 @@ export const zhCN = {
     '修改了连接身份（地址、端口、用户名、跳板机、认证方式或密钥）。保存后会清除该主机原来保存的密码/私钥口令，避免旧凭据被发送到新目标。',
   'hostModal.identityConfirm':
     '已修改主机的连接身份（地址/端口/用户名/跳板机/认证方式/密钥）。保存后会清除原来保存的密码或私钥口令，且需要重新填写才能自动登录。是否继续？',
+  'hostModal.testConnection': '测试连接',
+  'hostModal.testing': '测试中...',
+  'hostModal.testSuccess': '连接成功，认证通过（{latency} ms）',
+  'hostModal.testFailed': '连接失败：{error}',
   'hostModal.save': '保存主机',
 
   // Terminal pane

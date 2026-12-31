@@ -12,12 +12,12 @@ use zeroize::Zeroizing;
 use crate::crypto::{decrypt_json, encrypt_json, validate_new_master_password};
 use crate::error::{AppError, AppResult};
 use crate::model::{
-    BatchHostResult, HostEntry, HostStatus, HostUpsertInput, HostView, ImportMode, ImportPreview,
-    ImportResult, SftpEntry, Snippet, SyncAction, SyncProviderConfig, SyncSettings, SyncSummary,
-    VaultData, VaultSecrets,
+    AuthMethod, BatchHostResult, HostEntry, HostStatus, HostTestInput, HostUpsertInput, HostView,
+    ImportMode, ImportPreview, ImportResult, SftpEntry, Snippet, SyncAction, SyncProviderConfig,
+    SyncSettings, SyncSummary, TestConnectionResult, VaultData, VaultSecrets,
 };
 use crate::sftp;
-use crate::ssh::{self, SessionInput, SessionManager};
+use crate::ssh::{self, EphemeralAuth, SessionInput, SessionManager};
 use crate::ssh_config::{self, AppliedSecretCleanup};
 use crate::sync;
 use crate::tabby;
@@ -493,6 +493,82 @@ pub fn get_data_dir() -> AppResult<String> {
 }
 
 // ---------- Interactive Terminal Session Commands ----------
+
+#[tauri::command]
+pub async fn test_host_connection(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    input: HostTestInput,
+) -> AppResult<TestConnectionResult> {
+    let hostname = input.hostname.trim().to_string();
+    let username = input.username.trim().to_string();
+    if hostname.is_empty() {
+        return Err(AppError::Message("主机地址不能为空".into()));
+    }
+    if username.is_empty() {
+        return Err(AppError::Message("用户名不能为空".into()));
+    }
+    if input.port == 0 {
+        return Err(AppError::Message("端口必须在 1-65535 之间".into()));
+    }
+    let display_name = {
+        let n = input.name.trim();
+        if n.is_empty() {
+            hostname.clone()
+        } else {
+            n.to_string()
+        }
+    };
+    let mut candidate = HostEntry::new(
+        display_name,
+        String::new(),
+        hostname,
+        input.port,
+        username,
+        input.auth_method.clone(),
+    );
+    candidate.key_path = input.key_path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+    candidate.proxy_jump = input
+        .proxy_jump
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let v = vault::load_vault()?;
+    let matching_existing = input
+        .id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|id| v.hosts.iter().find(|h| !h.deleted && h.id == id))
+        .filter(|existing| existing.same_connection_identity(&candidate));
+
+    let typed_password = input.password.filter(|s| !s.is_empty()).map(Zeroizing::new);
+    let typed_passphrase = input
+        .key_passphrase
+        .filter(|s| !s.is_empty())
+        .map(Zeroizing::new);
+
+    let auth_override = match candidate.auth_method {
+        AuthMethod::Password => EphemeralAuth {
+            password: typed_password.or_else(|| matching_existing.and_then(vault::get_host_password)),
+            key_passphrase: None,
+        },
+        AuthMethod::Key => EphemeralAuth {
+            password: None,
+            key_passphrase: typed_passphrase
+                .or_else(|| matching_existing.and_then(vault::get_key_passphrase)),
+        },
+    };
+
+    let latency_ms = ssh::test_connection(
+        app,
+        &candidate,
+        &v.hosts,
+        &auth_override,
+        state.host_key_prompts.clone(),
+    )
+    .await?;
+    Ok(TestConnectionResult { latency_ms })
+}
 
 #[tauri::command]
 pub async fn ssh_connect(
