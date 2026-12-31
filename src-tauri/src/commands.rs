@@ -13,9 +13,11 @@ use crate::crypto::{decrypt_json, encrypt_json, validate_new_master_password};
 use crate::error::{AppError, AppResult};
 use crate::model::{
     AuthMethod, BatchHostResult, HostEntry, HostStatus, HostTestInput, HostUpsertInput, HostView,
-    ImportMode, ImportPreview, ImportResult, SftpEntry, Snippet, SyncAction, SyncProviderConfig,
-    SyncSettings, SyncSummary, TestConnectionResult, VaultData, VaultSecrets,
+    ImportMode, ImportPreview, ImportResult, PortForwardRule, PortForwardStatus, PortForwardType,
+    SftpEntry, Snippet, SyncAction, SyncProviderConfig, SyncSettings, SyncSummary,
+    TestConnectionResult, VaultData, VaultSecrets,
 };
+use crate::forward::PortForwardManager;
 use crate::sftp;
 use crate::ssh::{self, EphemeralAuth, SessionInput, SessionManager};
 use crate::ssh_config::{self, AppliedSecretCleanup};
@@ -58,6 +60,7 @@ pub struct TrayMenuLabels {
 
 pub struct AppState {
     pub sessions: Arc<SessionManager>,
+    pub forwards: Arc<PortForwardManager>,
     pub pending_import: Mutex<Option<StagedImport>>,
     pub host_key_prompts: Arc<ssh::HostKeyPrompts>,
     pub vault_lock: tokio::sync::Mutex<()>,
@@ -275,6 +278,144 @@ pub async fn upsert_snippet(
     v.updated_at = now;
     vault::save_vault(&v)?;
     Ok(snippet)
+}
+
+#[tauri::command]
+pub async fn delete_snippet(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    let _guard = state.vault_lock.lock().await;
+    let mut v = vault::load_vault()?;
+    let now = Utc::now();
+    if let Some(s) = v.snippets.iter_mut().find(|x| x.id == id && !x.deleted) {
+        s.deleted = true;
+        s.updated_at = now;
+        v.updated_at = now;
+        vault::save_vault(&v)?;
+        return Ok(());
+    }
+    Err(AppError::Message("命令片段不存在".into()))
+}
+
+#[tauri::command]
+pub fn save_terminal_log(path: String, content: String) -> AppResult<usize> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err(AppError::Message("保存路径不能为空".into()));
+    }
+    std::fs::write(trimmed, content.as_bytes())
+        .map_err(|e| AppError::Message(format!("写入会话日志失败: {e}")))?;
+    Ok(content.len())
+}
+
+// ---------- Port Forwarding Commands ----------
+
+#[tauri::command]
+pub fn list_port_forwards() -> AppResult<Vec<PortForwardRule>> {
+    let v = vault::load_vault()?;
+    Ok(v.port_forwards)
+}
+
+#[tauri::command]
+pub async fn upsert_port_forward(
+    state: State<'_, AppState>,
+    id: Option<String>,
+    name: String,
+    host_id: String,
+    forward_type: PortForwardType,
+    local_port: u16,
+    remote_host: String,
+    remote_port: u16,
+) -> AppResult<PortForwardRule> {
+    if local_port == 0 {
+        return Err(AppError::Message("本地端口必须在 1-65535 之间".into()));
+    }
+    let _guard = state.vault_lock.lock().await;
+    let mut v = vault::load_vault()?;
+    if !v.hosts.iter().any(|h| !h.deleted && h.id == host_id) {
+        return Err(AppError::HostNotFound(host_id));
+    }
+    let now = Utc::now();
+    let rule = if let Some(rid) = id.filter(|s| !s.trim().is_empty()) {
+        if let Some(existing) = v.port_forwards.iter_mut().find(|r| r.id == rid) {
+            existing.name = name.trim().to_string();
+            existing.host_id = host_id;
+            existing.forward_type = forward_type;
+            existing.local_port = local_port;
+            existing.remote_host = remote_host.trim().to_string();
+            existing.remote_port = remote_port;
+            existing.updated_at = now;
+            existing.clone()
+        } else {
+            return Err(AppError::Message("转发规则不存在".into()));
+        }
+    } else {
+        let r = PortForwardRule {
+            id: Uuid::new_v4().to_string(),
+            name: name.trim().to_string(),
+            host_id,
+            forward_type,
+            local_port,
+            remote_host: remote_host.trim().to_string(),
+            remote_port,
+            updated_at: now,
+        };
+        v.port_forwards.push(r.clone());
+        r
+    };
+    v.updated_at = now;
+    vault::save_vault(&v)?;
+    Ok(rule)
+}
+
+#[tauri::command]
+pub async fn delete_port_forward(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.forwards.stop(&id).await;
+    let _guard = state.vault_lock.lock().await;
+    let mut v = vault::load_vault()?;
+    let before = v.port_forwards.len();
+    v.port_forwards.retain(|r| r.id != id);
+    if v.port_forwards.len() != before {
+        v.updated_at = Utc::now();
+        vault::save_vault(&v)?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn list_port_forward_statuses(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<PortForwardStatus>> {
+    Ok(state.forwards.list_statuses().await)
+}
+
+#[tauri::command]
+pub async fn start_port_forward(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> AppResult<()> {
+    let v = vault::load_vault()?;
+    let rule = v
+        .port_forwards
+        .iter()
+        .find(|r| r.id == id)
+        .cloned()
+        .ok_or_else(|| AppError::Message("转发规则不存在".into()))?;
+    let host = v
+        .hosts
+        .iter()
+        .find(|h| !h.deleted && h.id == rule.host_id)
+        .cloned()
+        .ok_or_else(|| AppError::HostNotFound(rule.host_id.clone()))?;
+    state
+        .forwards
+        .start(app, state.host_key_prompts.clone(), rule, host, v.hosts)
+        .await
+}
+
+#[tauri::command]
+pub async fn stop_port_forward(state: State<'_, AppState>, id: String) -> AppResult<()> {
+    state.forwards.stop(&id).await;
+    Ok(())
 }
 
 #[tauri::command]

@@ -6,6 +6,7 @@ import { confirm } from '@tauri-apps/plugin-dialog'
 import {
   Activity,
   AlertTriangle,
+  Cable,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -13,6 +14,9 @@ import {
   ChevronsUpDown,
   Clock,
   Cloud,
+  Code2,
+  Columns2,
+  Command,
   Copy,
   FileCode2,
   FolderSync,
@@ -27,6 +31,7 @@ import {
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  PanelRight,
   Pencil,
   Pin,
   PinOff,
@@ -47,6 +52,7 @@ import {
   initAppearance,
   THEMES,
   type TerminalThemeChoice,
+  type ThemeId,
 } from '@/theme/themes'
 import type {
   HostUpsertInput,
@@ -66,6 +72,9 @@ import StatusView from './components/StatusView.vue'
 import SyncModal from './components/SyncModal.vue'
 import ImportModal from './components/ImportModal.vue'
 import AppearanceModal from './components/AppearanceModal.vue'
+import CommandPalette from './components/CommandPalette.vue'
+import SnippetsModal from './components/SnippetsModal.vue'
+import PortForwardModal from './components/PortForwardModal.vue'
 
 interface ToastItem {
   id: number
@@ -95,6 +104,10 @@ const MAX_RECENT_HOSTS = 10
 const DEFAULT_SIDEBAR_WIDTH = 268
 const MIN_SIDEBAR_WIDTH = 200
 const MAX_SIDEBAR_WIDTH = 480
+const SFTP_PREFS_KEY = 'sshys:sftpDrawerWidth'
+const DEFAULT_SFTP_DRAWER_WIDTH = 380
+const MIN_SFTP_DRAWER_WIDTH = 260
+const MAX_SFTP_DRAWER_WIDTH = 720
 
 interface SavedTabItem {
   hostId: string
@@ -200,6 +213,39 @@ const sidebarCollapsed = ref<boolean>(initialPrefs.sidebarCollapsed)
 const isResizingSidebar = ref(false)
 const viewportWidth = ref(typeof window !== 'undefined' ? window.innerWidth : 1280)
 
+function loadSftpDrawerWidth(): number {
+  try {
+    const raw = localStorage.getItem(SFTP_PREFS_KEY)
+    const num = raw ? Number(raw) : NaN
+    if (Number.isFinite(num)) {
+      return Math.min(MAX_SFTP_DRAWER_WIDTH, Math.max(MIN_SFTP_DRAWER_WIDTH, Math.round(num)))
+    }
+  } catch {
+    // ignore
+  }
+  return DEFAULT_SFTP_DRAWER_WIDTH
+}
+
+const sftpDrawerWidth = ref<number>(loadSftpDrawerWidth())
+const isResizingSftpDrawer = ref(false)
+
+function clampSftpDrawerWidth(w: number): number {
+  const maxByViewport =
+    typeof window !== 'undefined'
+      ? Math.max(MIN_SFTP_DRAWER_WIDTH, window.innerWidth - (sidebarCollapsed.value ? 300 : effectiveSidebarWidth.value + 300))
+      : MAX_SFTP_DRAWER_WIDTH
+  const numeric = Number.isFinite(w) ? w : DEFAULT_SFTP_DRAWER_WIDTH
+  return Math.round(Math.min(MAX_SFTP_DRAWER_WIDTH, maxByViewport, Math.max(MIN_SFTP_DRAWER_WIDTH, numeric)))
+}
+
+const effectiveSftpDrawerWidth = computed(() => {
+  const reserveLeft = sidebarCollapsed.value ? 300 : effectiveSidebarWidth.value + 300
+  const maxByViewport = Math.max(MIN_SFTP_DRAWER_WIDTH, viewportWidth.value - reserveLeft)
+  return Math.round(
+    Math.min(MAX_SFTP_DRAWER_WIDTH, maxByViewport, Math.max(MIN_SFTP_DRAWER_WIDTH, sftpDrawerWidth.value))
+  )
+})
+
 const effectiveSidebarWidth = computed(() => {
   const maxByViewport = Math.max(MIN_SIDEBAR_WIDTH, viewportWidth.value - 360)
   return Math.round(Math.min(MAX_SIDEBAR_WIDTH, maxByViewport, Math.max(MIN_SIDEBAR_WIDTH, sidebarWidth.value)))
@@ -216,6 +262,97 @@ const hostModalDefaultGroup = ref<string | null>(null)
 const showSyncModal = ref(false)
 const showImportModal = ref(false)
 const showAppearanceModal = ref(false)
+const showCommandPalette = ref(false)
+const showSnippetsModal = ref(false)
+const showPortForwardModal = ref(false)
+const showSftpSidePanel = ref(false)
+const splitEnabled = ref(false)
+const splitTabId = ref<string | null>(null)
+const terminalPaneRefs = new Map<string, InstanceType<typeof TerminalPane>>()
+
+function setTerminalPaneRef(tabId: string, el: unknown) {
+  if (el) {
+    terminalPaneRefs.set(tabId, el as InstanceType<typeof TerminalPane>)
+  } else {
+    terminalPaneRefs.delete(tabId)
+  }
+}
+
+const activeTabHostId = computed(() => {
+  const tab = tabs.value.find((x) => x.tabId === activeTabId.value)
+  return tab?.hostId ?? selectedHostId.value
+})
+
+const effectiveSplitTabId = computed(() => {
+  if (!splitEnabled.value || tabs.value.length < 2) return null
+  if (
+    splitTabId.value &&
+    splitTabId.value !== activeTabId.value &&
+    tabs.value.some((x) => x.tabId === splitTabId.value)
+  ) {
+    return splitTabId.value
+  }
+  const other = tabs.value.find((x) => x.tabId !== activeTabId.value)
+  return other?.tabId ?? null
+})
+
+function sendSnippetToActiveTerminal(command: string, pressEnter = true) {
+  if (!activeTabId.value) {
+    notify(t('snippets.noActiveTerm'), 'warning')
+    return
+  }
+  const pane = terminalPaneRefs.get(activeTabId.value)
+  if (!pane) {
+    notify(t('snippets.noActiveTerm'), 'warning')
+    return
+  }
+  activeView.value = 'terminal'
+  pane.sendCommand(command, pressEnter)
+}
+
+function toggleSplitView() {
+  if (!splitEnabled.value && tabs.value.length < 2) {
+    notify(t('terminal.splitEmpty'), 'info')
+    return
+  }
+  splitEnabled.value = !splitEnabled.value
+  if (splitEnabled.value) {
+    activeView.value = 'terminal'
+    splitTabId.value = tabs.value.find((x) => x.tabId !== activeTabId.value)?.tabId ?? null
+  }
+}
+
+const paletteActions = computed(() => [
+  { id: 'add-host', label: t('palette.actionAddHost'), run: () => openAddHost() },
+  { id: 'snippets', label: t('palette.actionSnippets'), run: () => (showSnippetsModal.value = true) },
+  {
+    id: 'forwards',
+    label: t('palette.actionPortForwards'),
+    run: () => (showPortForwardModal.value = true),
+  },
+  { id: 'split', label: t('palette.actionSplitToggle'), run: () => toggleSplitView() },
+  {
+    id: 'sftp-panel',
+    label: t('palette.actionSftpPanelToggle'),
+    run: () => toggleSftpSidePanel(),
+  },
+  { id: 'sidebar', label: t('palette.actionToggleSidebar'), run: () => toggleSidebar() },
+  {
+    id: 'appearance',
+    label: t('palette.actionAppearance'),
+    run: () => (showAppearanceModal.value = true),
+  },
+  { id: 'import', label: t('palette.actionImport'), run: () => (showImportModal.value = true) },
+  { id: 'sync', label: t('palette.actionSync'), run: () => (showSyncModal.value = true) },
+  { id: 'nav-term', label: t('palette.actionNavTerminal'), run: () => (activeView.value = 'terminal') },
+  { id: 'nav-sftp', label: t('palette.actionNavSftp'), run: () => (activeView.value = 'sftp') },
+  { id: 'nav-batch', label: t('palette.actionNavBatch'), run: () => (activeView.value = 'batch') },
+  { id: 'nav-status', label: t('palette.actionNavStatus'), run: () => (activeView.value = 'status') },
+])
+
+function switchGlobalTheme(themeId: string) {
+  appearance.themeId = themeId as ThemeId
+}
 const dataDir = ref('')
 
 // Inline group rename state
@@ -259,10 +396,90 @@ function resetSidebarWidth() {
   saveHostListPrefs()
 }
 
+let sftpResizeStartX = 0
+let sftpResizeStartWidth = DEFAULT_SFTP_DRAWER_WIDTH
+let sftpResizePointerId: number | null = null
+let sftpResizeTargetEl: HTMLElement | null = null
+let sftpResizeRaf = 0
+let sftpPendingWidth = DEFAULT_SFTP_DRAWER_WIDTH
+
+function saveSftpDrawerWidth() {
+  try {
+    localStorage.setItem(SFTP_PREFS_KEY, String(sftpDrawerWidth.value))
+  } catch {
+    // ignore
+  }
+}
+
+function resetSftpDrawerWidth() {
+  sftpDrawerWidth.value = clampSftpDrawerWidth(DEFAULT_SFTP_DRAWER_WIDTH)
+  saveSftpDrawerWidth()
+}
+
+function startSftpDrawerResize(e: PointerEvent) {
+  if (e.button !== 0 || !showSftpSidePanel.value) return
+  e.preventDefault()
+  isResizingSftpDrawer.value = true
+  sftpResizeStartX = e.clientX
+  sftpResizeStartWidth = effectiveSftpDrawerWidth.value
+  sftpResizePointerId = e.pointerId
+  sftpResizeTargetEl = e.currentTarget as HTMLElement | null
+  sftpResizeTargetEl?.setPointerCapture?.(e.pointerId)
+  document.body.style.cursor = 'col-resize'
+  document.body.style.userSelect = 'none'
+  window.addEventListener('pointermove', onSftpDrawerResizeMove)
+  window.addEventListener('pointerup', stopSftpDrawerResize)
+  window.addEventListener('pointercancel', stopSftpDrawerResize)
+}
+
+function onSftpDrawerResizeMove(e: PointerEvent) {
+  if (!isResizingSftpDrawer.value) return
+  // Dragging left widens the right drawer
+  sftpPendingWidth = clampSftpDrawerWidth(sftpResizeStartWidth + (sftpResizeStartX - e.clientX))
+  if (!sftpResizeRaf) {
+    sftpResizeRaf = requestAnimationFrame(() => {
+      sftpResizeRaf = 0
+      sftpDrawerWidth.value = sftpPendingWidth
+    })
+  }
+}
+
+function stopSftpDrawerResize() {
+  if (!isResizingSftpDrawer.value) return
+  isResizingSftpDrawer.value = false
+  if (sftpResizeRaf) {
+    cancelAnimationFrame(sftpResizeRaf)
+    sftpResizeRaf = 0
+    sftpDrawerWidth.value = sftpPendingWidth
+  }
+  if (sftpResizePointerId !== null && sftpResizeTargetEl?.hasPointerCapture?.(sftpResizePointerId)) {
+    sftpResizeTargetEl.releasePointerCapture(sftpResizePointerId)
+  }
+  sftpResizePointerId = null
+  sftpResizeTargetEl = null
+  document.body.style.cursor = ''
+  document.body.style.userSelect = ''
+  window.removeEventListener('pointermove', onSftpDrawerResizeMove)
+  window.removeEventListener('pointerup', stopSftpDrawerResize)
+  window.removeEventListener('pointercancel', stopSftpDrawerResize)
+  saveSftpDrawerWidth()
+}
+
+function toggleSftpSidePanel() {
+  if (!showSftpSidePanel.value && !tabs.value.length) {
+    notify(t('sftp.emptyHost'), 'info')
+    return
+  }
+  activeView.value = 'terminal'
+  showSftpSidePanel.value = !showSftpSidePanel.value
+}
+
 let resizeStartX = 0
 let resizeStartWidth = DEFAULT_SIDEBAR_WIDTH
 let resizePointerId: number | null = null
 let resizeTargetEl: HTMLElement | null = null
+let resizeRaf = 0
+let pendingSidebarWidth = DEFAULT_SIDEBAR_WIDTH
 
 function startSidebarResize(e: PointerEvent) {
   if (e.button !== 0 || sidebarCollapsed.value) return
@@ -282,12 +499,23 @@ function startSidebarResize(e: PointerEvent) {
 
 function onSidebarResizeMove(e: PointerEvent) {
   if (!isResizingSidebar.value) return
-  sidebarWidth.value = clampSidebarWidth(resizeStartWidth + (e.clientX - resizeStartX))
+  pendingSidebarWidth = clampSidebarWidth(resizeStartWidth + (e.clientX - resizeStartX))
+  if (!resizeRaf) {
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0
+      sidebarWidth.value = pendingSidebarWidth
+    })
+  }
 }
 
 function stopSidebarResize() {
   if (!isResizingSidebar.value) return
   isResizingSidebar.value = false
+  if (resizeRaf) {
+    cancelAnimationFrame(resizeRaf)
+    resizeRaf = 0
+    sidebarWidth.value = pendingSidebarWidth
+  }
   if (resizePointerId !== null && resizeTargetEl?.hasPointerCapture?.(resizePointerId)) {
     resizeTargetEl.releasePointerCapture(resizePointerId)
   }
@@ -510,7 +738,16 @@ function onGlobalPointerDown(e: MouseEvent) {
 }
 
 function onGlobalKeydown(e: KeyboardEvent) {
+  if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'p') {
+    e.preventDefault()
+    showCommandPalette.value = !showCommandPalette.value
+    return
+  }
   if (e.key === 'Escape') {
+    if (showCommandPalette.value) {
+      showCommandPalette.value = false
+      return
+    }
     if (tabMenu.value) closeTabMenu()
     if (groupMenu.value) closeGroupMenu()
   }
@@ -584,6 +821,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('pointerdown', onGlobalPointerDown)
   window.removeEventListener('keydown', onGlobalKeydown)
   stopSidebarResize()
+  stopSftpDrawerResize()
   unlistenHostKey?.()
   unlistenHostKey = null
   unlistenTrayConnect?.()
@@ -886,6 +1124,25 @@ function setTabRenameInput(el: unknown) {
 const draggingTabId = ref<string | null>(null)
 const dragOverTabId = ref<string | null>(null)
 const dragDropSide = ref<'left' | 'right'>('left')
+// Non-reactive so pressing the close box never mutates parent draggable state mid-gesture.
+let closeDownTabId: string | null = null
+
+function onClosePointerDown(tabId: string) {
+  closeDownTabId = tabId
+}
+
+function onClosePointerUp(tabId: string) {
+  if (closeDownTabId === tabId) {
+    closeDownTabId = null
+    closeTab(tabId)
+  }
+}
+
+function onClosePointerCancel(tabId: string) {
+  if (closeDownTabId === tabId) {
+    closeDownTabId = null
+  }
+}
 
 const tabMenuIndex = computed(() =>
   tabMenu.value ? tabs.value.findIndex((x) => x.tabId === tabMenu.value?.tabId) : -1
@@ -1028,7 +1285,10 @@ function closeAllTabs() {
 }
 
 function onTabDragStart(e: DragEvent, tab: TerminalTab) {
-  if (renamingTabId.value === tab.tabId) {
+  if (
+    renamingTabId.value === tab.tabId ||
+    (e.target as HTMLElement | null)?.closest('.s-close')
+  ) {
     e.preventDefault()
     return
   }
@@ -1107,10 +1367,11 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 
     <!-- Sidebar -->
     <aside
-      v-show="!sidebarCollapsed"
       class="sidebar"
-      :style="{ width: `${effectiveSidebarWidth}px` }"
+      :class="{ collapsed: sidebarCollapsed, 'is-resizing': isResizingSidebar }"
+      :style="{ width: sidebarCollapsed ? '0px' : `${effectiveSidebarWidth}px` }"
     >
+      <div class="sidebar-inner" :style="{ width: `${effectiveSidebarWidth}px` }">
       <div class="brand" data-tauri-drag-region>
         <div class="brand-mark" data-tauri-drag-region>
           <span class="chev" data-tauri-drag-region>&gt;</span><span class="under" data-tauri-drag-region>_</span>
@@ -1192,10 +1453,11 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
             <button
               v-for="h in recentHostEntries"
               :key="`recent-${h.id}`"
+              type="button"
               class="recent-chip"
+              :class="{ active: selectedHostId === h.id }"
               :title="`${h.username}@${h.hostname}:${h.port}`"
-              @click="selectedHostId = h.id"
-              @dblclick="connectHost(h)"
+              @click="connectHost(h)"
             >
               <span class="recent-dot"></span>
               <span class="recent-name">{{ h.name }}</span>
@@ -1373,6 +1635,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
           <Cloud :size="14" /> {{ t('sidebar.sync') }}
         </button>
       </div>
+      </div>
     </aside>
 
     <div
@@ -1431,6 +1694,45 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 
         <div class="topbar-right" data-tauri-drag-region>
           <button
+            class="btn-icon"
+            :title="`${t('palette.trigger')} (⌘/Ctrl+Shift+P)`"
+            @click="showCommandPalette = true"
+          >
+            <Command :size="15" />
+          </button>
+          <button
+            class="btn-icon"
+            :title="t('terminal.snippetsToggle')"
+            @click="showSnippetsModal = true"
+          >
+            <Code2 :size="15" />
+          </button>
+          <button
+            class="btn-icon"
+            :title="t('forward.title')"
+            @click="showPortForwardModal = true"
+          >
+            <Cable :size="15" />
+          </button>
+          <button
+            v-if="activeView === 'terminal'"
+            class="btn-icon"
+            :class="{ 'topbar-icon-active': splitEnabled }"
+            :title="t('terminal.splitToggle')"
+            @click="toggleSplitView"
+          >
+            <Columns2 :size="15" />
+          </button>
+          <button
+            v-if="activeView === 'terminal'"
+            class="btn-icon"
+            :class="{ 'topbar-icon-active': showSftpSidePanel }"
+            :title="t('terminal.sftpToggle')"
+            @click="toggleSftpSidePanel"
+          >
+            <PanelRight :size="15" />
+          </button>
+          <button
             class="btn-icon lang-btn"
             :title="t('lang.switchTitle')"
             @click="toggleLocale"
@@ -1474,100 +1776,121 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 
       <!-- Terminal session tab bar -->
       <div v-if="activeView === 'terminal' && tabs.length" class="session-bar">
-        <div
-          v-for="tab in tabs"
-          :key="tab.tabId"
-          class="s-tab"
-          :class="{
-            active: activeTabId === tab.tabId,
-            pinned: tab.pinned,
-            dragging: draggingTabId === tab.tabId,
-            'drop-left': dragOverTabId === tab.tabId && dragDropSide === 'left',
-            'drop-right': dragOverTabId === tab.tabId && dragDropSide === 'right',
-          }"
-          :draggable="renamingTabId !== tab.tabId"
-          :title="t('tab.renameTitle')"
-          @click="activeTabId = tab.tabId"
-          @dblclick.stop="startRenameTab(tab.tabId)"
-          @contextmenu.prevent.stop="openTabMenu($event, tab)"
-          @dragstart="onTabDragStart($event, tab)"
-          @dragover="onTabDragOver($event, tab)"
-          @dragleave="onTabDragLeave($event, tab)"
-          @drop="onTabDrop($event, tab)"
-          @dragend="onTabDragEnd"
-        >
-          <span class="s-dot" :class="`s-${tab.status}`"></span>
-          <input
-            v-if="renamingTabId === tab.tabId"
-            :ref="setTabRenameInput"
-            v-model="renameTabInput"
-            class="s-tab-input"
-            :placeholder="t('tab.renamePlaceholder')"
-            @click.stop
-            @dblclick.stop
-            @keydown.enter.prevent="commitRenameTab(tab.tabId)"
-            @keydown.esc.prevent="cancelRenameTab"
-            @blur="commitRenameTab(tab.tabId)"
-          />
-          <span v-else class="s-tab-title">{{ tab.title }}</span>
-          <Pin v-if="tab.pinned" :size="11" class="s-pin" />
-          <button v-else class="s-close" @click.stop="closeTab(tab.tabId)"><X :size="12" /></button>
-        </div>
+        <TransitionGroup name="tab-pill">
+          <div
+            v-for="tab in tabs"
+            :key="tab.tabId"
+            class="s-tab"
+            :class="{
+              active: activeTabId === tab.tabId,
+              pinned: tab.pinned,
+              dragging: draggingTabId === tab.tabId,
+              'drop-left': dragOverTabId === tab.tabId && dragDropSide === 'left',
+              'drop-right': dragOverTabId === tab.tabId && dragDropSide === 'right',
+            }"
+            :draggable="renamingTabId !== tab.tabId"
+            :title="t('tab.renameTitle')"
+            @click="activeTabId = tab.tabId"
+            @auxclick.middle.prevent="closeTab(tab.tabId)"
+            @dblclick.stop="startRenameTab(tab.tabId)"
+            @contextmenu.prevent.stop="openTabMenu($event, tab)"
+            @dragstart="onTabDragStart($event, tab)"
+            @dragover="onTabDragOver($event, tab)"
+            @dragleave="onTabDragLeave($event, tab)"
+            @drop="onTabDrop($event, tab)"
+            @dragend="onTabDragEnd"
+          >
+            <span class="s-dot" :class="`s-${tab.status}`"></span>
+            <input
+              v-if="renamingTabId === tab.tabId"
+              :ref="setTabRenameInput"
+              v-model="renameTabInput"
+              class="s-tab-input"
+              :placeholder="t('tab.renamePlaceholder')"
+              @click.stop
+              @dblclick.stop
+              @keydown.enter.prevent="commitRenameTab(tab.tabId)"
+              @keydown.esc.prevent="cancelRenameTab"
+              @blur="commitRenameTab(tab.tabId)"
+            />
+            <span v-else class="s-tab-title">{{ tab.title }}</span>
+            <Pin v-if="tab.pinned" :size="11" class="s-pin" />
+            <button
+              v-else
+              type="button"
+              class="s-close"
+              draggable="false"
+              :title="t('tab.close')"
+              @pointerdown.left.stop.prevent="onClosePointerDown(tab.tabId)"
+              @pointerup.left.stop.prevent="onClosePointerUp(tab.tabId)"
+              @pointerleave="onClosePointerCancel(tab.tabId)"
+              @pointercancel="onClosePointerCancel(tab.tabId)"
+              @mousedown.left.stop.prevent
+              @dblclick.stop
+              @click.stop.prevent
+            >
+              <X :size="12" />
+            </button>
+          </div>
+        </TransitionGroup>
       </div>
 
       <!-- Group context menu -->
-      <div
-        v-if="groupMenu"
-        class="tab-context-menu"
-        :style="{ left: `${groupMenu.x}px`, top: `${groupMenu.y}px` }"
-        @contextmenu.prevent.stop
-      >
-        <button
-          class="ctx-item"
-          @click="() => { const g = groupMenu!.group; closeGroupMenu(); startRenameGroup(g) }"
+      <Transition name="ctx-pop">
+        <div
+          v-if="groupMenu"
+          class="tab-context-menu"
+          :style="{ left: `${groupMenu.x}px`, top: `${groupMenu.y}px` }"
+          @contextmenu.prevent.stop
         >
-          <Pencil :size="13" />
-          <span>{{ t('sidebar.renameGroup') }}</span>
-        </button>
-        <button
-          class="ctx-item"
-          @click="() => { const g = groupMenu!.group; closeGroupMenu(); openAddHost(g) }"
-        >
-          <Plus :size="13" />
-          <span>{{ t('sidebar.addHostInGroup') }}</span>
-        </button>
-        <button
-          class="ctx-item"
-          @click="() => { const { group: g, hosts: list } = groupMenu!; closeGroupMenu(); connectGroup(g, list) }"
-        >
-          <TerminalSquare :size="13" />
-          <span>{{ t('sidebar.openGroupTerminals') }}</span>
-        </button>
-        <div class="ctx-sep"></div>
-        <button
-          class="ctx-item"
-          :disabled="isSearching"
-          @click="() => { const g = groupMenu!.group; closeGroupMenu(); toggleGroup(g) }"
-        >
-          <ChevronsUpDown v-if="isGroupCollapsed(groupMenu.group)" :size="13" />
-          <ChevronsDownUp v-else :size="13" />
-          <span>
-            {{
-              isGroupCollapsed(groupMenu.group)
-                ? t('sidebar.expandGroup')
-                : t('sidebar.collapseGroup')
-            }}
-          </span>
-        </button>
-      </div>
+          <button
+            class="ctx-item"
+            @click="() => { const g = groupMenu!.group; closeGroupMenu(); startRenameGroup(g) }"
+          >
+            <Pencil :size="13" />
+            <span>{{ t('sidebar.renameGroup') }}</span>
+          </button>
+          <button
+            class="ctx-item"
+            @click="() => { const g = groupMenu!.group; closeGroupMenu(); openAddHost(g) }"
+          >
+            <Plus :size="13" />
+            <span>{{ t('sidebar.addHostInGroup') }}</span>
+          </button>
+          <button
+            class="ctx-item"
+            @click="() => { const { group: g, hosts: list } = groupMenu!; closeGroupMenu(); connectGroup(g, list) }"
+          >
+            <TerminalSquare :size="13" />
+            <span>{{ t('sidebar.openGroupTerminals') }}</span>
+          </button>
+          <div class="ctx-sep"></div>
+          <button
+            class="ctx-item"
+            :disabled="isSearching"
+            @click="() => { const g = groupMenu!.group; closeGroupMenu(); toggleGroup(g) }"
+          >
+            <ChevronsUpDown v-if="isGroupCollapsed(groupMenu.group)" :size="13" />
+            <ChevronsDownUp v-else :size="13" />
+            <span>
+              {{
+                isGroupCollapsed(groupMenu.group)
+                  ? t('sidebar.expandGroup')
+                  : t('sidebar.collapseGroup')
+              }}
+            </span>
+          </button>
+        </div>
+      </Transition>
 
       <!-- Tab context menu -->
-      <div
-        v-if="tabMenu"
-        class="tab-context-menu"
-        :style="{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }"
-        @contextmenu.prevent.stop
-      >
+      <Transition name="ctx-pop">
+        <div
+          v-if="tabMenu"
+          class="tab-context-menu"
+          :style="{ left: `${tabMenu.x}px`, top: `${tabMenu.y}px` }"
+          @contextmenu.prevent.stop
+        >
         <button class="ctx-item" @click="togglePinTab(tabMenu.tabId)">
           <PinOff v-if="tabMenuTab?.pinned" :size="13" />
           <Pin v-else :size="13" />
@@ -1615,53 +1938,92 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
           <Trash2 :size="13" />
           <span>{{ t('tab.closeAll') }}</span>
         </button>
-      </div>
+        </div>
+      </Transition>
 
       <!-- Workspace content -->
       <section class="workspace">
         <!-- Keep terminal panes alive across view switches -->
-        <div v-show="activeView === 'terminal'" class="term-stack">
-          <div v-if="!tabs.length" class="welcome">
-            <div class="welcome-logo"><span class="chev">&gt;</span><span class="under">_</span></div>
-            <h2>sshys</h2>
-            <p>{{ t('welcome.tagline') }}</p>
-            <div class="welcome-actions">
-              <button class="btn btn-primary" @click="openAddHost()">
-                <Plus :size="14" /> {{ t('welcome.addHost') }}
-              </button>
-              <button class="btn" @click="showImportModal = true">
-                <FileCode2 :size="14" /> {{ t('welcome.importSshTabby') }}
-              </button>
-              <button class="btn" @click="showSyncModal = true">
-                <Cloud :size="14" /> {{ t('welcome.configureSync') }}
-              </button>
+        <div v-show="activeView === 'terminal'" class="term-layout">
+          <div class="term-stack" :class="{ 'split-active': Boolean(effectiveSplitTabId) }">
+            <div v-if="!tabs.length" class="welcome">
+              <div class="welcome-logo"><span class="chev">&gt;</span><span class="under">_</span></div>
+              <h2>sshys</h2>
+              <p>{{ t('welcome.tagline') }}</p>
+              <div class="welcome-actions">
+                <button class="btn btn-primary" @click="openAddHost()">
+                  <Plus :size="14" /> {{ t('welcome.addHost') }}
+                </button>
+                <button class="btn" @click="showImportModal = true">
+                  <FileCode2 :size="14" /> {{ t('welcome.importSshTabby') }}
+                </button>
+                <button class="btn" @click="showSyncModal = true">
+                  <Cloud :size="14" /> {{ t('welcome.configureSync') }}
+                </button>
+              </div>
+              <div v-if="recentHostEntries.length" class="welcome-recent">
+                <span class="hint">{{ t('sidebar.recentTitle') }}:</span>
+                <button
+                  v-for="h in recentHostEntries.slice(0, 5)"
+                  :key="`w-recent-${h.id}`"
+                  class="welcome-recent-btn"
+                  :title="`${h.username}@${h.hostname}:${h.port}`"
+                  @click="connectHost(h)"
+                >
+                  <Clock :size="12" />
+                  <span>{{ h.name }}</span>
+                </button>
+              </div>
+              <p v-if="hosts.length" class="hint" style="margin-top: 14px">
+                {{ t('welcome.hint') }}
+              </p>
+              <p v-if="dataDir" class="hint mono" style="margin-top: 6px">{{ t('welcome.dataDir', { dir: dataDir }) }}</p>
             </div>
-            <div v-if="recentHostEntries.length" class="welcome-recent">
-              <span class="hint">{{ t('sidebar.recentTitle') }}:</span>
-              <button
-                v-for="h in recentHostEntries.slice(0, 5)"
-                :key="`w-recent-${h.id}`"
-                class="welcome-recent-btn"
-                :title="`${h.username}@${h.hostname}:${h.port}`"
-                @click="connectHost(h)"
-              >
-                <Clock :size="12" />
-                <span>{{ h.name }}</span>
-              </button>
-            </div>
-            <p v-if="hosts.length" class="hint" style="margin-top: 14px">
-              {{ t('welcome.hint') }}
-            </p>
-            <p v-if="dataDir" class="hint mono" style="margin-top: 6px">{{ t('welcome.dataDir', { dir: dataDir }) }}</p>
+            <TerminalPane
+              v-for="tab in stablePaneTabs"
+              :key="tab.tabId"
+              :ref="(el) => setTerminalPaneRef(tab.tabId, el)"
+              :tab="tab"
+              :active="
+                activeView === 'terminal' &&
+                (activeTabId === tab.tabId || effectiveSplitTabId === tab.tabId)
+              "
+              @status="(patch) => patchTab(tab.tabId, patch)"
+              @save-theme="handleSaveHostTheme"
+              @notify="notify"
+            />
           </div>
-          <TerminalPane
-            v-for="tab in stablePaneTabs"
-            :key="tab.tabId"
-            :tab="tab"
-            :active="activeView === 'terminal' && activeTabId === tab.tabId"
-            @status="(patch) => patchTab(tab.tabId, patch)"
-            @save-theme="handleSaveHostTheme"
-          />
+          <div
+            v-if="showSftpSidePanel && tabs.length"
+            class="drawer-resizer"
+            :class="{ resizing: isResizingSftpDrawer }"
+            :title="t('sidebar.resizerTitle')"
+            @pointerdown="startSftpDrawerResize"
+            @dblclick="resetSftpDrawerWidth"
+          ></div>
+          <aside
+            class="term-sftp-drawer"
+            :class="{
+              collapsed: !showSftpSidePanel || !tabs.length,
+              'is-resizing': isResizingSftpDrawer,
+            }"
+            :style="{
+              width: !showSftpSidePanel || !tabs.length ? '0px' : `${effectiveSftpDrawerWidth}px`,
+            }"
+          >
+            <div
+              class="term-sftp-drawer-inner"
+              :style="{ width: `${effectiveSftpDrawerWidth}px` }"
+            >
+              <SftpView
+                v-if="tabs.length"
+                :hosts="hosts"
+                :selected-host-id="activeTabHostId"
+                compact
+                @close="showSftpSidePanel = false"
+              />
+            </div>
+          </aside>
         </div>
 
         <SftpView
@@ -1699,6 +2061,31 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
     <AppearanceModal
       :visible="showAppearanceModal"
       @close="showAppearanceModal = false"
+    />
+    <CommandPalette
+      :visible="showCommandPalette"
+      :hosts="hosts"
+      :snippets="snippets"
+      :actions="paletteActions"
+      @close="showCommandPalette = false"
+      @connect-host="connectHost"
+      @run-snippet="(s) => sendSnippetToActiveTerminal(s.command, true)"
+      @switch-theme="switchGlobalTheme"
+    />
+    <SnippetsModal
+      :visible="showSnippetsModal"
+      :snippets="snippets"
+      :has-active-terminal="Boolean(activeTabId)"
+      @close="showSnippetsModal = false"
+      @changed="reload"
+      @send="sendSnippetToActiveTerminal"
+      @notify="notify"
+    />
+    <PortForwardModal
+      :visible="showPortForwardModal"
+      :hosts="hosts"
+      @close="showPortForwardModal = false"
+      @notify="notify"
     />
   </div>
 </template>
@@ -1773,20 +2160,39 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 
 .sidebar {
   width: 268px;
-  min-width: 200px;
-  max-width: 480px;
+  min-width: 0;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
   overflow: hidden;
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, border-color 0.18s ease;
+  will-change: width;
+}
+
+.sidebar.collapsed {
+  border-right-color: transparent;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.sidebar.is-resizing {
+  transition: none;
+}
+
+.sidebar-inner {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  overflow: hidden;
 }
 
 .sidebar-resizer {
-  width: 6px;
-  margin-left: -3px;
-  margin-right: -3px;
+  width: 8px;
+  margin-left: -4px;
+  margin-right: -4px;
   flex-shrink: 0;
   cursor: col-resize;
   position: relative;
@@ -1799,7 +2205,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   position: absolute;
   top: 0;
   bottom: 0;
-  left: 2px;
+  left: 3px;
   width: 2px;
   background: transparent;
   transition: background 0.12s ease;
@@ -2074,6 +2480,12 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   border-color: var(--border-strong);
 }
 
+.recent-chip.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+}
+
 .recent-dot {
   width: 5px;
   height: 5px;
@@ -2255,6 +2667,8 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 .topbar {
   height: 44px;
   flex-shrink: 0;
+  position: relative;
+  z-index: 25;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2262,6 +2676,10 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   background: var(--bg-sidebar);
   border-bottom: 1px solid var(--border);
   user-select: none;
+}
+
+.topbar button {
+  -webkit-app-region: no-drag;
 }
 
 .topbar-left {
@@ -2359,7 +2777,9 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   background: var(--bg-bar);
   border-bottom: 1px solid var(--border);
   overflow-x: auto;
+  overflow-y: hidden;
   user-select: none;
+  scroll-behavior: smooth;
 }
 
 .s-tab {
@@ -2367,14 +2787,22 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 4px 9px;
+  padding: 4px 6px 4px 9px;
   border-radius: 6px;
+  border: 1px solid transparent;
   font-size: 12px;
   color: var(--text-secondary);
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background 0.12s, color 0.12s, opacity 0.12s;
+  max-width: 240px;
+  overflow: hidden;
+  transition:
+    background 0.14s ease,
+    color 0.14s ease,
+    border-color 0.14s ease,
+    opacity 0.16s ease,
+    transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .s-tab:hover:not(.active) {
@@ -2384,7 +2812,48 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 
 .s-tab.active {
   background: var(--bg-surface);
+  border-color: var(--border-strong);
   color: var(--text-primary);
+}
+
+.tab-pill-enter-active,
+.tab-pill-leave-active {
+  transition:
+    opacity 0.16s ease,
+    transform 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    max-width 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    padding 0.2s cubic-bezier(0.22, 1, 0.36, 1),
+    margin 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tab-pill-enter-from,
+.tab-pill-leave-to {
+  opacity: 0;
+  transform: scale(0.92);
+  max-width: 0;
+  padding-left: 0;
+  padding-right: 0;
+  margin-right: -4px;
+}
+
+.tab-pill-move {
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ctx-pop-enter-active {
+  transition: opacity 0.13s ease-out, transform 0.15s cubic-bezier(0.22, 1, 0.36, 1);
+  transform-origin: top left;
+}
+
+.ctx-pop-leave-active {
+  transition: opacity 0.09s ease-in, transform 0.1s ease-in;
+  transform-origin: top left;
+}
+
+.ctx-pop-enter-from,
+.ctx-pop-leave-to {
+  opacity: 0;
+  transform: scale(0.95) translateY(-4px);
 }
 
 .s-tab.pinned {
@@ -2490,12 +2959,30 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 .s-error, .s-closed { background: var(--danger); }
 
 .s-close {
+  position: relative;
+  z-index: 2;
   color: var(--text-muted);
   display: inline-flex;
-  padding: 1px;
-  border-radius: 3px;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  margin-left: 1px;
+  flex-shrink: 0;
+  border-radius: 4px;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: background 0.12s ease, color 0.12s ease;
 }
-.s-close:hover { color: var(--text-primary); background: var(--bg-surface-hover); }
+.s-close:hover {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+.s-close:active {
+  filter: brightness(0.88);
+}
 
 .workspace {
   flex: 1;
@@ -2503,9 +2990,88 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   position: relative;
 }
 
-.term-stack {
+.term-layout {
   width: 100%;
   height: 100%;
+  display: flex;
+  min-width: 0;
+}
+
+.term-stack {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+}
+
+.term-stack.split-active {
+  display: flex;
+  gap: 1px;
+  background: var(--border);
+}
+
+.term-stack.split-active :deep(.term-wrap:not(.hidden)) {
+  flex: 1;
+  min-width: 0;
+}
+
+.drawer-resizer {
+  width: 8px;
+  margin-left: -4px;
+  margin-right: -4px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  position: relative;
+  z-index: 20;
+  touch-action: none;
+}
+
+.drawer-resizer::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+.drawer-resizer:hover::after,
+.drawer-resizer.resizing::after {
+  background: var(--accent);
+}
+
+.term-sftp-drawer {
+  width: 380px;
+  min-width: 0;
+  flex-shrink: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg-sidebar);
+  overflow: hidden;
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease, border-color 0.18s ease;
+  will-change: width;
+}
+
+.term-sftp-drawer.collapsed {
+  border-left-color: transparent;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.term-sftp-drawer.is-resizing {
+  transition: none;
+}
+
+.term-sftp-drawer-inner {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.topbar-icon-active {
+  color: var(--accent);
+  background: var(--accent-soft);
 }
 
 .welcome {

@@ -8,6 +8,9 @@ import type {
   ImportMode,
   ImportPreview,
   ImportResult,
+  PortForwardRule,
+  PortForwardStatus,
+  PortForwardType,
   SftpEntry,
   Snippet,
   SyncAction,
@@ -34,6 +37,25 @@ export const api = {
   listSnippets: () => invoke<Snippet[]>('list_snippets'),
   upsertSnippet: (payload: { id?: string | null; name: string; command: string; description: string }) =>
     invoke<Snippet>('upsert_snippet', payload),
+  deleteSnippet: (id: string) => invoke<void>('delete_snippet', { id }),
+  saveTerminalLog: (path: string, content: string) =>
+    invoke<number>('save_terminal_log', { path, content }),
+
+  // Port Forwarding
+  listPortForwards: () => invoke<PortForwardRule[]>('list_port_forwards'),
+  upsertPortForward: (payload: {
+    id?: string | null
+    name: string
+    hostId: string
+    forwardType: PortForwardType
+    localPort: number
+    remoteHost: string
+    remotePort: number
+  }) => invoke<PortForwardRule>('upsert_port_forward', payload),
+  deletePortForward: (id: string) => invoke<void>('delete_port_forward', { id }),
+  listPortForwardStatuses: () => invoke<PortForwardStatus[]>('list_port_forward_statuses'),
+  startPortForward: (id: string) => invoke<void>('start_port_forward', { id }),
+  stopPortForward: (id: string) => invoke<void>('stop_port_forward', { id }),
 
   // SSH config & Tabby import/export
   getDefaultSshConfigPath: () => invoke<string>('get_default_ssh_config_path'),

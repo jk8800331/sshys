@@ -188,6 +188,46 @@ pub struct Snippet {
     pub deleted: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum PortForwardType {
+    Local,
+    Remote,
+    Socks5,
+}
+
+impl Default for PortForwardType {
+    fn default() -> Self {
+        Self::Local
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortForwardRule {
+    pub id: String,
+    pub name: String,
+    pub host_id: String,
+    #[serde(default)]
+    pub forward_type: PortForwardType,
+    pub local_port: u16,
+    #[serde(default)]
+    pub remote_host: String,
+    #[serde(default)]
+    pub remote_port: u16,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PortForwardStatus {
+    pub rule_id: String,
+    pub host_id: String,
+    pub running: bool,
+    pub active_conns: usize,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VaultSecrets {
@@ -216,7 +256,10 @@ impl Drop for VaultSecrets {
 pub struct VaultData {
     pub version: u32,
     pub hosts: Vec<HostEntry>,
+    #[serde(default)]
     pub snippets: Vec<Snippet>,
+    #[serde(default)]
+    pub port_forwards: Vec<PortForwardRule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secrets: Option<VaultSecrets>,
     pub updated_at: DateTime<Utc>,
@@ -254,6 +297,7 @@ impl Default for VaultData {
                 },
             ],
             secrets: None,
+            port_forwards: Vec::new(),
             updated_at: Utc::now(),
         }
     }

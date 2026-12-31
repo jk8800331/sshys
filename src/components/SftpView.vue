@@ -2,6 +2,8 @@
 import { computed, ref, watch } from 'vue'
 import { confirm, open, save } from '@tauri-apps/plugin-dialog'
 import {
+  ArrowLeft,
+  ArrowRight,
   ArrowUp,
   Download,
   File as FileIcon,
@@ -10,6 +12,7 @@ import {
   RefreshCw,
   Trash2,
   Upload,
+  X,
 } from 'lucide-vue-next'
 import { api } from '@/api/sshys'
 import { formatDateTime, t } from '@/i18n'
@@ -18,6 +21,11 @@ import type { HostView, SftpEntry } from '@/types'
 const props = defineProps<{
   hosts: HostView[]
   selectedHostId: string | null
+  compact?: boolean
+}>()
+
+const emit = defineEmits<{
+  close: []
 }>()
 
 const hostId = ref(props.selectedHostId ?? '')
@@ -27,17 +35,30 @@ const entries = ref<SftpEntry[]>([])
 const loading = ref(false)
 const statusMsg = ref('')
 const errorMsg = ref('')
+const history = ref<string[]>([])
+const historyIdx = ref(-1)
+const selectedPaths = ref<Set<string>>(new Set())
+
+const canGoBack = computed(() => historyIdx.value > 0)
+const canGoForward = computed(() => historyIdx.value >= 0 && historyIdx.value < history.value.length - 1)
+const allSelected = computed(
+  () => entries.value.length > 0 && selectedPaths.value.size === entries.value.length
+)
 
 watch(
   () => props.selectedHostId,
   (id) => {
-    if (id && !hostId.value) {
+    if (!id) return
+    if (props.compact || !hostId.value) {
       hostId.value = id
     }
   }
 )
 
 watch(hostId, () => {
+  history.value = []
+  historyIdx.value = -1
+  selectedPaths.value = new Set()
   if (hostId.value) loadDir('.')
 })
 
@@ -50,7 +71,7 @@ function formatSize(bytes: number): string {
   return `${(bytes / 1024 / 1024 / 1024).toFixed(2)} GB`
 }
 
-async function loadDir(dir: string) {
+async function loadDir(dir: string, pushHistory = true) {
   if (!hostId.value) return
   loading.value = true
   errorMsg.value = ''
@@ -60,6 +81,60 @@ async function loadDir(dir: string) {
     currentPath.value = res.path
     pathInput.value = res.path
     entries.value = res.entries
+    selectedPaths.value = new Set()
+    if (pushHistory) {
+      const head = history.value.slice(0, historyIdx.value + 1)
+      if (head[head.length - 1] !== res.path) {
+        head.push(res.path)
+        history.value = head
+        historyIdx.value = head.length - 1
+      }
+    }
+  } catch (err) {
+    errorMsg.value = String(err)
+  } finally {
+    loading.value = false
+  }
+}
+
+function goBack() {
+  if (!canGoBack.value) return
+  historyIdx.value -= 1
+  loadDir(history.value[historyIdx.value], false)
+}
+
+function goForward() {
+  if (!canGoForward.value) return
+  historyIdx.value += 1
+  loadDir(history.value[historyIdx.value], false)
+}
+
+function toggleSelectAll() {
+  if (allSelected.value) {
+    selectedPaths.value = new Set()
+  } else {
+    selectedPaths.value = new Set(entries.value.map((e) => e.path))
+  }
+}
+
+function toggleSelect(path: string) {
+  const next = new Set(selectedPaths.value)
+  if (next.has(path)) next.delete(path)
+  else next.add(path)
+  selectedPaths.value = next
+}
+
+async function handleBatchDelete() {
+  if (!hostId.value || !selectedPaths.value.size) return
+  const targets = entries.value.filter((e) => selectedPaths.value.has(e.path))
+  if (!(await confirm(t('sftp.batchDeleteConfirm', { count: targets.length })))) return
+  loading.value = true
+  errorMsg.value = ''
+  try {
+    for (const item of targets) {
+      await api.sftpRemove(hostId.value, item.path, item.isDir)
+    }
+    await loadDir(currentPath.value, false)
   } catch (err) {
     errorMsg.value = String(err)
   } finally {
@@ -139,15 +214,31 @@ async function handleDelete(entry: SftpEntry) {
 </script>
 
 <template>
-  <div class="panel">
+  <div class="panel" :class="{ 'panel-compact': compact }">
+    <div v-if="compact" class="compact-header">
+      <div class="compact-title">
+        <span class="compact-badge">SFTP</span>
+        <span class="compact-host mono">{{ currentHost?.name ?? t('sftp.emptyHost') }}</span>
+      </div>
+      <button class="btn-icon" :title="t('common.close')" @click="emit('close')">
+        <X :size="14" />
+      </button>
+    </div>
+
     <div class="toolbar">
-      <select v-model="hostId" class="host-select">
+      <select v-if="!compact" v-model="hostId" class="host-select">
         <option value="" disabled>{{ t('sftp.selectHostPlaceholder') }}</option>
         <option v-for="h in hosts" :key="h.id" :value="h.id">
           {{ h.name }} ({{ h.hostname }})
         </option>
       </select>
 
+      <button class="btn" :disabled="!canGoBack || loading" :title="t('sftp.back')" @click="goBack">
+        <ArrowLeft :size="14" />
+      </button>
+      <button class="btn" :disabled="!canGoForward || loading" :title="t('sftp.forward')" @click="goForward">
+        <ArrowRight :size="14" />
+      </button>
       <button class="btn" :disabled="!hostId || loading" @click="goParent" :title="t('sftp.parentDir')">
         <ArrowUp :size="14" />
       </button>
@@ -159,14 +250,25 @@ async function handleDelete(entry: SftpEntry) {
         @keyup.enter="loadDir(pathInput)"
       />
 
-      <button class="btn" :disabled="!hostId || loading" @click="loadDir(pathInput)">
-        <RefreshCw :size="14" :class="{ spin: loading }" /> {{ t('common.refresh') }}
+      <button class="btn" :disabled="!hostId || loading" :title="t('common.refresh')" @click="loadDir(pathInput, false)">
+        <RefreshCw :size="14" :class="{ spin: loading }" />
+        <span v-if="!compact">{{ t('common.refresh') }}</span>
       </button>
-      <button class="btn" :disabled="!hostId || loading" @click="handleMkdir">
-        <FolderPlus :size="14" /> {{ t('sftp.newFolder') }}
+      <button class="btn" :disabled="!hostId || loading" :title="t('sftp.newFolder')" @click="handleMkdir">
+        <FolderPlus :size="14" />
+        <span v-if="!compact">{{ t('sftp.newFolder') }}</span>
       </button>
-      <button class="btn btn-primary" :disabled="!hostId || loading" @click="handleUpload">
-        <Upload :size="14" /> {{ t('sftp.uploadFile') }}
+      <button
+        v-if="selectedPaths.size > 0"
+        class="btn btn-danger"
+        :disabled="loading"
+        @click="handleBatchDelete"
+      >
+        <Trash2 :size="14" /> {{ t('sftp.batchDelete', { count: selectedPaths.size }) }}
+      </button>
+      <button class="btn btn-primary" :disabled="!hostId || loading" :title="t('sftp.uploadFile')" @click="handleUpload">
+        <Upload :size="14" />
+        <span v-if="!compact">{{ t('sftp.uploadFile') }}</span>
       </button>
     </div>
 
@@ -181,10 +283,18 @@ async function handleDelete(entry: SftpEntry) {
       <table>
         <thead>
           <tr>
+            <th style="width: 34px">
+              <input
+                type="checkbox"
+                :checked="allSelected"
+                :title="t('sftp.selectAll')"
+                @change="toggleSelectAll"
+              />
+            </th>
             <th>{{ t('sftp.colName') }}</th>
-            <th style="width: 110px">{{ t('sftp.colSize') }}</th>
-            <th style="width: 180px">{{ t('sftp.colModified') }}</th>
-            <th style="width: 110px; text-align: right">{{ t('sftp.colActions') }}</th>
+            <th v-if="!compact" style="width: 110px">{{ t('sftp.colSize') }}</th>
+            <th v-if="!compact" style="width: 180px">{{ t('sftp.colModified') }}</th>
+            <th style="width: 84px; text-align: right">{{ t('sftp.colActions') }}</th>
           </tr>
         </thead>
         <tbody>
@@ -194,13 +304,21 @@ async function handleDelete(entry: SftpEntry) {
             class="row"
             @dblclick="e.isDir ? loadDir(e.path) : handleDownload(e)"
           >
+            <td>
+              <input
+                type="checkbox"
+                :checked="selectedPaths.has(e.path)"
+                @change="toggleSelect(e.path)"
+                @dblclick.stop
+              />
+            </td>
             <td class="name-cell">
               <Folder v-if="e.isDir" :size="15" class="icon-dir" />
               <FileIcon v-else :size="15" class="icon-file" />
               <span class="mono">{{ e.name }}</span>
             </td>
-            <td class="mono muted">{{ e.isDir ? '-' : formatSize(e.size) }}</td>
-            <td class="mono muted">
+            <td v-if="!compact" class="mono muted">{{ e.isDir ? '-' : formatSize(e.size) }}</td>
+            <td v-if="!compact" class="mono muted">
               {{ e.modified ? formatDateTime(e.modified * 1000) : '-' }}
             </td>
             <td class="ops">
@@ -218,7 +336,7 @@ async function handleDelete(entry: SftpEntry) {
             </td>
           </tr>
           <tr v-if="!entries.length && !loading">
-            <td colspan="4" class="empty-row">{{ t('sftp.emptyDir') }}</td>
+            <td :colspan="compact ? 3 : 5" class="empty-row">{{ t('sftp.emptyDir') }}</td>
           </tr>
         </tbody>
       </table>
@@ -235,11 +353,58 @@ async function handleDelete(entry: SftpEntry) {
   gap: 12px;
 }
 
+.panel-compact {
+  padding: 10px;
+  gap: 8px;
+}
+
+.compact-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.compact-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.compact-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.compact-host {
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+}
+
+.panel-compact .toolbar {
+  gap: 5px;
+}
+
+.panel-compact .btn {
+  padding: 5px 7px;
 }
 
 .host-select {
@@ -249,6 +414,12 @@ async function handleDelete(entry: SftpEntry) {
 .path-input {
   flex: 1;
   min-width: 180px;
+}
+
+.panel-compact .path-input {
+  min-width: 80px;
+  padding: 5px 7px;
+  font-size: 11.5px;
 }
 
 .notice {
@@ -294,7 +465,7 @@ th {
 
 td {
   padding: 8px 12px;
-  border-bottom: 1px solid rgba(34, 43, 62, 0.55);
+  border-bottom: 1px solid var(--border);
 }
 
 .row:hover {

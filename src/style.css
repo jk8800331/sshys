@@ -78,7 +78,20 @@ input:focus, select:focus, textarea:focus {
   border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--text-primary);
-  transition: background 0.15s, border-color 0.15s, filter 0.15s, opacity 0.15s;
+  transition: background 0.14s ease, border-color 0.14s ease, filter 0.14s ease, opacity 0.14s ease;
+}
+
+.btn:active:not(:disabled) {
+  filter: brightness(0.9);
+}
+
+.btn-icon:active:not(:disabled) {
+  background: var(--bg-surface-hover);
+  filter: brightness(0.9);
+}
+
+button > svg {
+  pointer-events: none;
 }
 
 .btn:not(.btn-primary):not(.btn-danger):hover:not(:disabled) {
@@ -137,6 +150,7 @@ input:focus, select:focus, textarea:focus {
   align-items: center;
   justify-content: center;
   color: var(--text-secondary);
+  transition: background 0.12s ease, color 0.12s ease, filter 0.12s ease;
 }
 
 .btn-icon:hover {

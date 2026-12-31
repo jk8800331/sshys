@@ -729,10 +729,27 @@ pub fn merge_vaults(local: &VaultData, remote: &VaultData, sync_secrets: bool) -
         })
     };
 
+    // Merge port_forwards with LWW (dropping rules for deleted hosts)
+    let mut pf_map: HashMap<String, crate::model::PortForwardRule> = HashMap::new();
+    for r in local.port_forwards.iter().chain(remote.port_forwards.iter()) {
+        if !active_ids.contains(&r.host_id) {
+            continue;
+        }
+        pf_map
+            .entry(r.id.clone())
+            .and_modify(|existing| {
+                if r.updated_at > existing.updated_at {
+                    *existing = r.clone();
+                }
+            })
+            .or_insert_with(|| r.clone());
+    }
+
     let merged = VaultData {
         version: local.version.max(remote.version),
         hosts: merged_hosts,
         snippets: snip_map.into_values().collect(),
+        port_forwards: pf_map.into_values().collect(),
         secrets: merged_secrets,
         updated_at: Utc::now(),
     };

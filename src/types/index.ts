@@ -60,6 +60,27 @@ export interface Snippet {
   deleted: boolean
 }
 
+export type PortForwardType = 'local' | 'remote' | 'socks5'
+
+export interface PortForwardRule {
+  id: string
+  name: string
+  hostId: string
+  forwardType: PortForwardType
+  localPort: number
+  remoteHost: string
+  remotePort: number
+  updatedAt: string
+}
+
+export interface PortForwardStatus {
+  ruleId: string
+  hostId: string
+  running: boolean
+  activeConns: number
+  error?: string | null
+}
+
 export interface BatchHostResult {
   hostId: string
   hostName: string

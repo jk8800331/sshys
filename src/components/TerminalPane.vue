@@ -1,11 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRaw, watch } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { save } from '@tauri-apps/plugin-dialog'
 import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { SearchAddon } from '@xterm/addon-search'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { WebglAddon } from '@xterm/addon-webgl'
-import { Minus, Palette, Plus, RotateCw } from 'lucide-vue-next'
+import { ChevronDown, ChevronUp, CircleDot, Minus, Palette, Plus, RotateCw, Search, Square, X } from 'lucide-vue-next'
 import { api } from '@/api/sshys'
 import { t } from '@/i18n'
 import {
@@ -25,6 +28,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   status: [patch: Partial<TerminalTab>]
   saveTheme: [hostId: string, themeId: TerminalThemeChoice]
+  notify: [text: string, type: 'success' | 'error' | 'warning' | 'info']
 }>()
 
 const containerRef = ref<HTMLElement | null>(null)
@@ -45,10 +49,98 @@ function onThemeChange() {
 }
 let term: Terminal | null = null
 let fitAddon: FitAddon | null = null
+let searchAddon: SearchAddon | null = null
 let webglAddon: WebglAddon | null = null
 let resizeObserver: ResizeObserver | null = null
 let unlistenClosed: UnlistenFn | null = null
+let unlistenDragDrop: UnlistenFn | null = null
 let sessionId: string | null = null
+
+// Search bar state
+const showSearch = ref(false)
+const searchQuery = ref('')
+const searchCaseSensitive = ref(false)
+const searchInputRef = ref<HTMLInputElement | null>(null)
+
+// Session recording state
+const isRecording = ref(false)
+const MAX_LOG_BYTES = 5 * 1024 * 1024
+let recordedBytes = 0
+let recordedChunks: string[] = []
+const textDecoder = new TextDecoder()
+
+function openSearch() {
+  showSearch.value = true
+  nextTick(() => {
+    searchInputRef.value?.focus()
+    searchInputRef.value?.select()
+  })
+}
+
+function closeSearch() {
+  showSearch.value = false
+  searchAddon?.clearDecorations()
+  term?.focus()
+}
+
+function findNext() {
+  if (!searchQuery.value) return
+  searchAddon?.findNext(searchQuery.value, { caseSensitive: searchCaseSensitive.value })
+}
+
+function findPrev() {
+  if (!searchQuery.value) return
+  searchAddon?.findPrevious(searchQuery.value, { caseSensitive: searchCaseSensitive.value })
+}
+
+watch([searchQuery, searchCaseSensitive], () => {
+  if (showSearch.value && searchQuery.value) {
+    searchAddon?.findNext(searchQuery.value, {
+      caseSensitive: searchCaseSensitive.value,
+      incremental: true,
+    })
+  }
+})
+
+async function toggleRecording() {
+  if (!isRecording.value) {
+    recordedChunks = []
+    recordedBytes = 0
+    isRecording.value = true
+    return
+  }
+  isRecording.value = false
+  const content = recordedChunks.join('')
+  recordedChunks = []
+  recordedBytes = 0
+  if (!content) return
+  const safeName = props.tab.title.replace(/[^a-zA-Z0-9._-]/g, '_')
+  const target = await save({
+    defaultPath: `${safeName}-${Date.now()}.log`,
+    title: t('terminal.recordStop'),
+  })
+  if (!target) return
+  try {
+    const bytes = await api.saveTerminalLog(target, content)
+    emit('notify', t('terminal.recordSaved', { bytes }), 'success')
+  } catch (err) {
+    emit('notify', String(err), 'error')
+  }
+}
+
+function shellEscape(path: string): string {
+  if (!/[\s"'\\$`!()&;|<>?*[\]{}]/.test(path)) return path
+  return `'${path.replace(/'/g, "'\\''")}'`
+}
+
+function sendCommand(command: string, pressEnter = true) {
+  if (!sessionId) return
+  const payload = pressEnter ? `${command}\r` : command
+  api.sshWrite(sessionId, encoder.encode(payload)).catch(() => {})
+  term?.focus()
+}
+
+defineExpose({ sendCommand, openSearch })
 let isConnecting = false
 let reconnectPending = false
 let intentionalDisconnect = false
@@ -146,6 +238,11 @@ async function connect() {
   try {
     const sid = await api.sshConnect(props.tab.hostId, term.cols, term.rows, (chunk) => {
       term?.write(chunk)
+      if (isRecording.value && recordedBytes < MAX_LOG_BYTES) {
+        const text = textDecoder.decode(chunk, { stream: true })
+        recordedBytes += chunk.byteLength
+        recordedChunks.push(text)
+      }
     })
     intentionalDisconnect = false
     sessionId = sid
@@ -286,6 +383,8 @@ onMounted(async () => {
 
   fitAddon = new FitAddon()
   term.loadAddon(fitAddon)
+  searchAddon = new SearchAddon()
+  term.loadAddon(searchAddon)
   term.loadAddon(
     new WebLinksAddon((_event, uri) => {
       if (/^https?:\/\//i.test(uri)) {
@@ -351,6 +450,11 @@ onMounted(async () => {
     if (isPasteKey) {
       return false
     }
+    if ((ev.metaKey || ev.ctrlKey) && !ev.altKey && !ev.shiftKey && key === 'f') {
+      ev.preventDefault()
+      openSearch()
+      return false
+    }
     return true
   })
 
@@ -386,6 +490,20 @@ onMounted(async () => {
       }
     }
   })
+
+  try {
+    unlistenDragDrop = await getCurrentWindow().onDragDropEvent((event) => {
+      if (!props.active || !sessionId) return
+      if (event.payload.type === 'drop' && event.payload.paths.length > 0) {
+        const joined = event.payload.paths.map(shellEscape).join(' ') + ' '
+        api.sshWrite(sessionId, encoder.encode(joined)).catch(() => {})
+        emit('notify', t('terminal.droppedPaths', { count: event.payload.paths.length }), 'info')
+        term?.focus()
+      }
+    })
+  } catch {
+    // ignore on non-desktop webviews
+  }
 
   resizeObserver = new ResizeObserver(() => handleResize())
   resizeObserver.observe(containerRef.value)
@@ -450,6 +568,8 @@ onBeforeUnmount(() => {
   resizeObserver?.disconnect()
   unlistenClosed?.()
   unlistenClosed = null
+  unlistenDragDrop?.()
+  unlistenDragDrop = null
   containerRef.value?.removeEventListener('mouseup', handlePointerUp)
   containerRef.value?.removeEventListener('mousedown', handlePointerDown, { capture: true })
   containerRef.value?.removeEventListener('mousemove', handleMouseMove)
@@ -496,10 +616,52 @@ onBeforeUnmount(() => {
           <span class="mono fsize">{{ appearance.fontSize }}</span>
           <button class="mini-btn" @click="stepFontSize(0.5)"><Plus :size="11" /></button>
         </div>
+        <button class="mini-btn" :title="t('terminal.search')" @click="openSearch">
+          <Search :size="12" />
+        </button>
+        <button
+          class="mini-btn"
+          :class="{ 'rec-active': isRecording }"
+          :title="isRecording ? t('terminal.recordStop') : t('terminal.recordStart')"
+          @click="toggleRecording"
+        >
+          <Square v-if="isRecording" :size="11" />
+          <CircleDot v-else :size="12" />
+        </button>
         <button class="mini-btn" :title="t('terminal.reconnect')" @click="connect">
           <RotateCw :size="12" />
         </button>
       </div>
+    </div>
+
+    <div v-if="showSearch" class="term-search-bar">
+      <Search :size="13" class="search-icon" />
+      <input
+        ref="searchInputRef"
+        v-model="searchQuery"
+        class="term-search-input mono"
+        :placeholder="t('terminal.searchPlaceholder')"
+        @keydown.enter.exact.prevent="findNext"
+        @keydown.shift.enter.prevent="findPrev"
+        @keydown.esc.prevent="closeSearch"
+      />
+      <button
+        class="mini-btn case-btn"
+        :class="{ active: searchCaseSensitive }"
+        :title="t('terminal.searchCase')"
+        @click="searchCaseSensitive = !searchCaseSensitive"
+      >
+        Aa
+      </button>
+      <button class="mini-btn" :title="t('terminal.searchPrev')" @click="findPrev">
+        <ChevronUp :size="13" />
+      </button>
+      <button class="mini-btn" :title="t('terminal.searchNext')" @click="findNext">
+        <ChevronDown :size="13" />
+      </button>
+      <button class="mini-btn" :title="t('common.close')" @click="closeSearch">
+        <X :size="13" />
+      </button>
     </div>
 
     <div v-if="tab.status === 'error'" class="term-banner">
@@ -733,5 +895,49 @@ onBeforeUnmount(() => {
 .paste-confirm-actions {
   display: flex;
   gap: 8px;
+}
+
+.rec-active {
+  color: var(--danger);
+}
+
+.term-search-bar {
+  position: absolute;
+  top: 38px;
+  right: 12px;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: var(--bg-sidebar);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+
+.search-icon {
+  color: var(--text-muted);
+  margin-left: 2px;
+}
+
+.term-search-input {
+  width: 200px;
+  padding: 3px 6px;
+  font-size: 12px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--bg-input);
+}
+
+.case-btn {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 5px;
+}
+
+.case-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 </style>

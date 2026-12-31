@@ -1,6 +1,7 @@
 mod commands;
 mod crypto;
 mod error;
+mod forward;
 mod model;
 mod sftp;
 mod ssh;
@@ -13,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use commands::{AppState, TrayMenuLabels};
+use forward::PortForwardManager;
 use ssh::SessionManager;
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, WindowEvent};
@@ -21,6 +23,7 @@ use tauri::{Emitter, Manager, WindowEvent};
 pub fn run() {
     let state = AppState {
         sessions: Arc::new(SessionManager::default()),
+        forwards: Arc::new(PortForwardManager::default()),
         pending_import: Mutex::new(None),
         host_key_prompts: Arc::new(ssh::HostKeyPrompts::default()),
         vault_lock: tokio::sync::Mutex::new(()),
@@ -97,6 +100,14 @@ pub fn run() {
             commands::move_host_to_group,
             commands::list_snippets,
             commands::upsert_snippet,
+            commands::delete_snippet,
+            commands::save_terminal_log,
+            commands::list_port_forwards,
+            commands::upsert_port_forward,
+            commands::delete_port_forward,
+            commands::list_port_forward_statuses,
+            commands::start_port_forward,
+            commands::stop_port_forward,
             commands::get_default_ssh_config_path,
             commands::preview_ssh_config_import,
             commands::preview_tabby_config_import,

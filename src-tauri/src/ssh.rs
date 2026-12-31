@@ -226,6 +226,7 @@ pub struct ClientHandler {
     target_key: String,
     host_label: String,
     prompt: Option<HostKeyPrompt>,
+    remote_forwards: Option<Arc<Mutex<HashMap<u32, u16>>>>,
 }
 
 impl ClientHandler {
@@ -277,6 +278,33 @@ impl client::Handler for ClientHandler {
             )),
         }
     }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        _open_handle: client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> Result<(), Self::Error> {
+        let Some(forwards) = &self.remote_forwards else {
+            return Ok(());
+        };
+        let local_port = forwards.lock().await.get(&connected_port).copied();
+        if let Some(lp) = local_port {
+            tokio::spawn(async move {
+                if let Ok(mut local) =
+                    tokio::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, lp)).await
+                {
+                    let mut remote = channel.into_stream();
+                    let _ = tokio::io::copy_bidirectional(&mut local, &mut remote).await;
+                }
+            });
+        }
+        Ok(())
+    }
 }
 
 pub enum SessionInput {
@@ -318,6 +346,10 @@ pub struct ConnectedSession {
 }
 
 impl ConnectedSession {
+    pub fn into_parts(self) -> (Handle<ClientHandler>, Option<Handle<ClientHandler>>) {
+        (self.handle, self.jump_handle)
+    }
+
     pub async fn disconnect(self) {
         let _ = self
             .handle
@@ -404,7 +436,16 @@ pub async fn connect_host(
     all_hosts: &[HostEntry],
     prompt: Option<HostKeyPrompt>,
 ) -> AppResult<ConnectedSession> {
-    connect_host_with_auth(host, all_hosts, prompt, None).await
+    connect_host_with_auth(host, all_hosts, prompt, None, None).await
+}
+
+pub async fn connect_host_for_forward(
+    host: &HostEntry,
+    all_hosts: &[HostEntry],
+    prompt: Option<HostKeyPrompt>,
+    remote_forwards: Option<Arc<Mutex<HashMap<u32, u16>>>>,
+) -> AppResult<ConnectedSession> {
+    connect_host_with_auth(host, all_hosts, prompt, None, remote_forwards).await
 }
 
 pub async fn connect_host_with_auth(
@@ -412,6 +453,7 @@ pub async fn connect_host_with_auth(
     all_hosts: &[HostEntry],
     prompt: Option<HostKeyPrompt>,
     auth_override: Option<&EphemeralAuth>,
+    remote_forwards: Option<Arc<Mutex<HashMap<u32, u16>>>>,
 ) -> AppResult<ConnectedSession> {
     let cfg = ssh_config();
     // Human host-key verification happens inside the handshake. Give the
@@ -455,6 +497,7 @@ pub async fn connect_host_with_auth(
                     target_key,
                     host_label: host.name.clone(),
                     prompt: prompt.clone(),
+                    remote_forwards: remote_forwards.clone(),
                 },
             ),
         )
@@ -486,6 +529,7 @@ pub async fn connect_host_with_auth(
                     target_key,
                     host_label: host.name.clone(),
                     prompt: prompt.clone(),
+                    remote_forwards: remote_forwards.clone(),
                 },
             ),
         )
@@ -520,6 +564,7 @@ async fn connect_direct(
             target_key,
             host_label: host.name.clone(),
             prompt,
+            remote_forwards: None,
         },
     )
     .await?;
@@ -540,7 +585,8 @@ pub async fn test_connection(
 ) -> AppResult<u64> {
     let started = Instant::now();
     let prompt = HostKeyPrompt::new(app, prompts);
-    let connected = connect_host_with_auth(host, all_hosts, Some(prompt), Some(auth_override)).await?;
+    let connected =
+        connect_host_with_auth(host, all_hosts, Some(prompt), Some(auth_override), None).await?;
     let latency_ms = started.elapsed().as_millis() as u64;
     connected.disconnect().await;
     Ok(latency_ms)
