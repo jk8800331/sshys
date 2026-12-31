@@ -29,7 +29,7 @@ export const zhCN = {
   // Sidebar
   'sidebar.stats': '{hosts} 台主机 · {groups} 组',
   'sidebar.addHost': '新增主机',
-  'sidebar.searchPlaceholder': '搜索别名 / IP / 分组 / 标签',
+  'sidebar.searchPlaceholder': '搜索别名、IP、分组',
   'sidebar.clearSearch': '清除搜索',
   'sidebar.matchedCount': '匹配 {count} 台',
   'sidebar.groupCount': '{count} 个分组',
@@ -100,6 +100,10 @@ export const zhCN = {
   'welcome.configureSync': '配置多端同步',
   'welcome.hint': '双击左侧任意主机即可一键自动登录；可点击分组折叠或拖拽主机跨组移动',
   'welcome.dataDir': '数据目录: {dir}',
+  'welcome.dataDirLabel': '数据目录',
+  'welcome.copyDataDir': '复制数据目录路径',
+  'welcome.dataDirCopied': '已复制数据目录路径',
+  'welcome.commandPaletteHint': '打开命令面板',
 
   // App notifications & confirms
   'app.loadHostsFailed': '加载主机列表失败：{error}',

@@ -195,7 +195,7 @@ async function runBatch() {
         <div v-if="!results.length && !running" class="empty">
           {{ t('batch.emptyHint') }}
         </div>
-        <div v-for="r in results" :key="r.hostId" class="res-card">
+        <div v-for="r in results" :key="r.hostId" class="res-card" :class="r.ok ? 'is-ok' : 'is-fail'">
           <div class="res-head">
             <div class="res-title">
               <CheckCircle2 v-if="r.ok" :size="15" style="color: var(--accent)" />
@@ -234,8 +234,9 @@ async function runBatch() {
   display: flex;
   flex-direction: column;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 10px;
   background: var(--bg-sidebar);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 5%, transparent);
   min-height: 0;
 }
 
@@ -246,6 +247,8 @@ async function runBatch() {
   padding: 10px 12px;
   border-bottom: 1px solid var(--border);
   font-weight: 500;
+  font-size: 12.5px;
+  letter-spacing: 0.01em;
 }
 
 .head-actions {
@@ -344,8 +347,10 @@ async function runBatch() {
   gap: 8px;
   padding: 12px;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--bg-sidebar);
+  border-radius: 10px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-surface) 40%, var(--bg-sidebar)), var(--bg-sidebar) 110px);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 5%, transparent);
 }
 
 .snippets-bar {
@@ -356,15 +361,18 @@ async function runBatch() {
 
 .snip-chip {
   font-size: 11px;
+  font-family: var(--font-mono);
   padding: 3px 9px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--bg-surface);
   color: var(--text-secondary);
+  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
 }
 
 .snip-chip:hover {
-  border-color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: var(--accent-soft);
   color: var(--accent);
 }
 
@@ -398,10 +406,14 @@ async function runBatch() {
 
 .res-card {
   border: 1px solid var(--border);
+  border-left: 2px solid var(--border-strong);
   border-radius: var(--radius);
   background: var(--bg-sidebar);
   overflow: hidden;
 }
+
+.res-card.is-ok { border-left-color: var(--accent); }
+.res-card.is-fail { border-left-color: var(--danger); }
 
 .res-head {
   display: flex;
@@ -428,9 +440,10 @@ async function runBatch() {
   padding: 10px 12px;
   font-family: var(--font-mono);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.55;
   white-space: pre-wrap;
   word-break: break-all;
+  background: color-mix(in srgb, var(--bg-input) 55%, transparent);
 }
 
 .err-out {

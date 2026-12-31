@@ -31,7 +31,7 @@ export const enUS: Messages = {
   // Sidebar
   'sidebar.stats': '{hosts} hosts · {groups} groups',
   'sidebar.addHost': 'Add Host',
-  'sidebar.searchPlaceholder': 'Search alias / IP / group / tag',
+  'sidebar.searchPlaceholder': 'Search alias, IP, group',
   'sidebar.clearSearch': 'Clear search',
   'sidebar.matchedCount': '{count} matched',
   'sidebar.groupCount': '{count} groups',
@@ -103,6 +103,10 @@ export const enUS: Messages = {
   'welcome.hint':
     'Double-click any host on the left to connect automatically; click a group to fold or drag hosts between groups',
   'welcome.dataDir': 'Data directory: {dir}',
+  'welcome.dataDirLabel': 'Data directory',
+  'welcome.copyDataDir': 'Copy data directory path',
+  'welcome.dataDirCopied': 'Data directory path copied',
+  'welcome.commandPaletteHint': 'Open command palette',
 
   // App notifications & confirms
   'app.loadHostsFailed': 'Failed to load hosts: {error}',

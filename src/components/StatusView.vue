@@ -177,17 +177,26 @@ function pctColor(val?: number | null): string {
 .grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 12px;
+  gap: 14px;
 }
 
 .card {
+  --card-highlight: color-mix(in srgb, var(--text-primary) 6%, transparent);
   border: 1px solid var(--border);
-  border-radius: 10px;
-  background: var(--bg-sidebar);
+  border-radius: 12px;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--bg-surface) 42%, var(--bg-sidebar)), var(--bg-sidebar) 90px);
+  box-shadow: inset 0 1px 0 var(--card-highlight), 0 1px 3px rgba(0, 0, 0, 0.18);
   padding: 14px;
   display: flex;
   flex-direction: column;
   gap: 12px;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.card:hover {
+  border-color: var(--border-strong);
+  transform: translateY(-1px);
+  box-shadow: inset 0 1px 0 var(--card-highlight), 0 6px 18px rgba(0, 0, 0, 0.24);
 }
 
 .card-top {
@@ -202,26 +211,32 @@ function pctColor(val?: number | null): string {
   gap: 7px;
 }
 
+.card-name strong {
+  letter-spacing: 0.01em;
+}
+
 .card-sub {
   margin-top: 3px;
   font-size: 11px;
   color: var(--text-muted);
+  letter-spacing: 0.01em;
 }
 
 .dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
+  flex-shrink: 0;
 }
 
-.dot-on { background: var(--accent); box-shadow: 0 0 8px rgba(52, 211, 153, 0.7); }
-.dot-off { background: var(--danger); }
+.dot-on { background: var(--accent); box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 70%, transparent); }
+.dot-off { background: var(--danger); box-shadow: 0 0 8px color-mix(in srgb, var(--danger) 60%, transparent); }
 .dot-idle { background: var(--text-muted); }
 
 .metrics {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
 }
 
 .m-label {
@@ -233,9 +248,10 @@ function pctColor(val?: number | null): string {
 }
 
 .bar {
-  height: 6px;
+  height: 5px;
   border-radius: 999px;
-  background: var(--bg-input);
+  background: color-mix(in srgb, var(--bg-input) 65%, var(--border));
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.22);
   overflow: hidden;
 }
 
@@ -252,7 +268,8 @@ function pctColor(val?: number | null): string {
   font-size: 11px;
   color: var(--text-muted);
   border-top: 1px solid var(--border);
-  padding-top: 8px;
+  padding-top: 9px;
+  letter-spacing: 0.01em;
 }
 
 .up {
@@ -265,20 +282,26 @@ function pctColor(val?: number | null): string {
   font-size: 12px;
   color: var(--danger);
   background: var(--danger-soft);
+  border: 1px solid color-mix(in srgb, var(--danger) 22%, transparent);
   padding: 8px 10px;
-  border-radius: 6px;
+  border-radius: 7px;
 }
 
 .idle-box {
   font-size: 12px;
   color: var(--text-muted);
   padding: 12px 0;
+  border: 1px dashed var(--border);
+  border-radius: 7px;
+  text-align: center;
 }
 
 .empty {
   text-align: center;
   color: var(--text-muted);
   padding: 60px;
+  border: 1px dashed var(--border);
+  border-radius: 12px;
 }
 
 .spin {

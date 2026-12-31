@@ -19,6 +19,7 @@ import {
   Command,
   Copy,
   FileCode2,
+  FolderOpen,
   FolderSync,
   FolderTree,
   Info,
@@ -547,6 +548,25 @@ function notify(text: string, type: ToastType = 'success') {
   }, duration)
 }
 
+const dataDirCopied = ref(false)
+let dataDirCopiedTimer: ReturnType<typeof setTimeout> | null = null
+
+async function copyDataDir() {
+  if (!dataDir.value) return
+  try {
+    await navigator.clipboard.writeText(dataDir.value)
+    dataDirCopied.value = true
+    if (dataDirCopiedTimer) clearTimeout(dataDirCopiedTimer)
+    dataDirCopiedTimer = setTimeout(() => {
+      dataDirCopied.value = false
+      dataDirCopiedTimer = null
+    }, 1800)
+    notify(t('welcome.dataDirCopied'))
+  } catch {
+    notify(t('import.errCopy'), 'error')
+  }
+}
+
 function dismissToast() {
   if (toastTimer) {
     clearTimeout(toastTimer)
@@ -574,6 +594,7 @@ let unlistenTrayConnect: UnlistenFn | null = null
 let unlistenWindowResize: UnlistenFn | null = null
 const appWindow = getCurrentWindow()
 const isWindowMaximized = ref(false)
+const isMac = /mac/i.test(navigator.userAgent)
 const tabsRestored = ref(false)
 const recentHosts = ref<RecentHostItem[]>(loadRecentHosts())
 const recentCollapsed = ref(false)
@@ -822,6 +843,7 @@ onBeforeUnmount(() => {
   window.removeEventListener('keydown', onGlobalKeydown)
   stopSidebarResize()
   stopSftpDrawerResize()
+  if (dataDirCopiedTimer) clearTimeout(dataDirCopiedTimer)
   unlistenHostKey?.()
   unlistenHostKey = null
   unlistenTrayConnect?.()
@@ -1350,7 +1372,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 </script>
 
 <template>
-  <div class="app-shell">
+  <div class="app-shell" :class="{ 'is-mac': isMac }">
     <!-- Floating global toast (renders above modals) -->
     <Transition name="toast-fade">
       <div v-if="toast" class="toast-float" :class="`toast-${toast.type}`" role="status">
@@ -1365,6 +1387,140 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
       </div>
     </Transition>
 
+    <!-- Unified full-width top title bar (holds macOS traffic lights on the far left) -->
+    <header class="topbar" data-tauri-drag-region>
+      <div class="topbar-left" data-tauri-drag-region>
+        <button
+          class="btn-icon sidebar-toggle topbar-icon"
+          :title="sidebarCollapsed ? t('sidebar.expandSidebar') : t('sidebar.collapseSidebar')"
+          @click="toggleSidebar"
+        >
+          <PanelLeftOpen v-if="sidebarCollapsed" :size="16" />
+          <PanelLeftClose v-else :size="16" />
+        </button>
+        <nav class="mode-tabs">
+          <button
+            class="mode-btn"
+            :class="{ active: activeView === 'terminal' }"
+            @click="activeView = 'terminal'"
+          >
+            <TerminalSquare :size="14" /> {{ t('nav.terminal') }}
+            <span v-if="tabs.length" class="count">{{ tabs.length }}</span>
+          </button>
+          <button
+            class="mode-btn"
+            :class="{ active: activeView === 'sftp' }"
+            @click="activeView = 'sftp'"
+          >
+            <FolderSync :size="14" /> {{ t('nav.sftp') }}
+          </button>
+          <button
+            class="mode-btn"
+            :class="{ active: activeView === 'batch' }"
+            @click="activeView = 'batch'"
+          >
+            <Layers :size="14" /> {{ t('nav.batch') }}
+          </button>
+          <button
+            class="mode-btn"
+            :class="{ active: activeView === 'status' }"
+            @click="activeView = 'status'"
+          >
+            <Activity :size="14" /> {{ t('nav.status') }}
+          </button>
+        </nav>
+      </div>
+
+      <div class="topbar-right" data-tauri-drag-region>
+        <div class="topbar-group">
+          <button
+            class="btn-icon topbar-icon"
+            :title="`${t('palette.trigger')} (⌘/Ctrl+Shift+P)`"
+            @click="showCommandPalette = true"
+          >
+            <Command :size="15" />
+          </button>
+          <button
+            class="btn-icon topbar-icon"
+            :title="t('terminal.snippetsToggle')"
+            @click="showSnippetsModal = true"
+          >
+            <Code2 :size="15" />
+          </button>
+          <button
+            class="btn-icon topbar-icon"
+            :title="t('forward.title')"
+            @click="showPortForwardModal = true"
+          >
+            <Cable :size="15" />
+          </button>
+        </div>
+
+        <div v-if="activeView === 'terminal'" class="topbar-group has-sep">
+          <button
+            class="btn-icon topbar-icon"
+            :class="{ 'topbar-icon-active': splitEnabled }"
+            :title="t('terminal.splitToggle')"
+            @click="toggleSplitView"
+          >
+            <Columns2 :size="15" />
+          </button>
+          <button
+            class="btn-icon topbar-icon"
+            :class="{ 'topbar-icon-active': showSftpSidePanel }"
+            :title="t('terminal.sftpToggle')"
+            @click="toggleSftpSidePanel"
+          >
+            <PanelRight :size="15" />
+          </button>
+        </div>
+
+        <div class="topbar-group has-sep">
+          <button
+            class="btn-icon lang-btn"
+            :title="t('lang.switchTitle')"
+            @click="toggleLocale"
+          >
+            <Languages :size="14" />
+            <span>{{ locale === 'zh-CN' ? '中文' : 'EN' }}</span>
+          </button>
+          <button
+            class="btn-icon topbar-icon"
+            :title="t('topbar.appearanceTitle', { theme: activeTheme.name })"
+            @click="showAppearanceModal = true"
+          >
+            <Palette :size="15" />
+          </button>
+        </div>
+
+        <div v-if="!isMac" class="win-controls">
+          <button
+            class="win-btn"
+            :title="t('window.minimize')"
+            @click="minimizeWindow"
+          >
+            <Minus :size="14" />
+          </button>
+          <button
+            class="win-btn"
+            :title="isWindowMaximized ? t('window.restore') : t('window.maximize')"
+            @click="toggleMaximizeWindow"
+          >
+            <Copy v-if="isWindowMaximized" :size="12" style="transform: scaleX(-1)" />
+            <Square v-else :size="12" />
+          </button>
+          <button
+            class="win-btn win-close"
+            :title="t('window.close')"
+            @click="closeWindow"
+          >
+            <X :size="15" />
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <div class="app-body">
     <!-- Sidebar -->
     <aside
       class="sidebar"
@@ -1649,131 +1805,6 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 
     <!-- Main area -->
     <main class="main">
-      <header class="topbar" data-tauri-drag-region>
-        <div class="topbar-left" data-tauri-drag-region>
-          <button
-            class="btn-icon sidebar-toggle"
-            :title="sidebarCollapsed ? t('sidebar.expandSidebar') : t('sidebar.collapseSidebar')"
-            @click="toggleSidebar"
-          >
-            <PanelLeftOpen v-if="sidebarCollapsed" :size="16" />
-            <PanelLeftClose v-else :size="16" />
-          </button>
-          <nav class="mode-tabs">
-          <button
-            class="mode-btn"
-            :class="{ active: activeView === 'terminal' }"
-            @click="activeView = 'terminal'"
-          >
-            <TerminalSquare :size="14" /> {{ t('nav.terminal') }}
-            <span v-if="tabs.length" class="count">{{ tabs.length }}</span>
-          </button>
-          <button
-            class="mode-btn"
-            :class="{ active: activeView === 'sftp' }"
-            @click="activeView = 'sftp'"
-          >
-            <FolderSync :size="14" /> {{ t('nav.sftp') }}
-          </button>
-          <button
-            class="mode-btn"
-            :class="{ active: activeView === 'batch' }"
-            @click="activeView = 'batch'"
-          >
-            <Layers :size="14" /> {{ t('nav.batch') }}
-          </button>
-          <button
-            class="mode-btn"
-            :class="{ active: activeView === 'status' }"
-            @click="activeView = 'status'"
-          >
-            <Activity :size="14" /> {{ t('nav.status') }}
-          </button>
-          </nav>
-        </div>
-
-        <div class="topbar-right" data-tauri-drag-region>
-          <button
-            class="btn-icon"
-            :title="`${t('palette.trigger')} (⌘/Ctrl+Shift+P)`"
-            @click="showCommandPalette = true"
-          >
-            <Command :size="15" />
-          </button>
-          <button
-            class="btn-icon"
-            :title="t('terminal.snippetsToggle')"
-            @click="showSnippetsModal = true"
-          >
-            <Code2 :size="15" />
-          </button>
-          <button
-            class="btn-icon"
-            :title="t('forward.title')"
-            @click="showPortForwardModal = true"
-          >
-            <Cable :size="15" />
-          </button>
-          <button
-            v-if="activeView === 'terminal'"
-            class="btn-icon"
-            :class="{ 'topbar-icon-active': splitEnabled }"
-            :title="t('terminal.splitToggle')"
-            @click="toggleSplitView"
-          >
-            <Columns2 :size="15" />
-          </button>
-          <button
-            v-if="activeView === 'terminal'"
-            class="btn-icon"
-            :class="{ 'topbar-icon-active': showSftpSidePanel }"
-            :title="t('terminal.sftpToggle')"
-            @click="toggleSftpSidePanel"
-          >
-            <PanelRight :size="15" />
-          </button>
-          <button
-            class="btn-icon lang-btn"
-            :title="t('lang.switchTitle')"
-            @click="toggleLocale"
-          >
-            <Languages :size="15" />
-            <span>{{ locale === 'zh-CN' ? '中文' : 'EN' }}</span>
-          </button>
-          <button
-            class="btn-icon"
-            :title="t('topbar.appearanceTitle', { theme: activeTheme.name })"
-            @click="showAppearanceModal = true"
-          >
-            <Palette :size="16" />
-          </button>
-          <div class="win-controls">
-            <button
-              class="win-btn"
-              :title="t('window.minimize')"
-              @click="minimizeWindow"
-            >
-              <Minus :size="14" />
-            </button>
-            <button
-              class="win-btn"
-              :title="isWindowMaximized ? t('window.restore') : t('window.maximize')"
-              @click="toggleMaximizeWindow"
-            >
-              <Copy v-if="isWindowMaximized" :size="12" style="transform: scaleX(-1)" />
-              <Square v-else :size="12" />
-            </button>
-            <button
-              class="win-btn win-close"
-              :title="t('window.close')"
-              @click="closeWindow"
-            >
-              <X :size="15" />
-            </button>
-          </div>
-        </div>
-      </header>
-
       <!-- Terminal session tab bar -->
       <div v-if="activeView === 'terminal' && tabs.length" class="session-bar">
         <TransitionGroup name="tab-pill">
@@ -1947,37 +1978,73 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
         <div v-show="activeView === 'terminal'" class="term-layout">
           <div class="term-stack" :class="{ 'split-active': Boolean(effectiveSplitTabId) }">
             <div v-if="!tabs.length" class="welcome">
-              <div class="welcome-logo"><span class="chev">&gt;</span><span class="under">_</span></div>
-              <h2>sshys</h2>
-              <p>{{ t('welcome.tagline') }}</p>
-              <div class="welcome-actions">
-                <button class="btn btn-primary" @click="openAddHost()">
-                  <Plus :size="14" /> {{ t('welcome.addHost') }}
+              <div class="welcome-hero">
+                <div class="welcome-logo" aria-hidden="true">
+                  <span class="chev">&gt;</span><span class="under">_</span>
+                </div>
+                <h2 class="welcome-title">sshys</h2>
+                <p class="welcome-tagline">{{ t('welcome.tagline') }}</p>
+
+                <div class="welcome-actions">
+                  <button class="btn btn-primary" @click="openAddHost()">
+                    <Plus :size="14" /> {{ t('welcome.addHost') }}
+                  </button>
+                  <button class="btn" @click="showImportModal = true">
+                    <FileCode2 :size="14" /> {{ t('welcome.importSshTabby') }}
+                  </button>
+                  <button class="btn" @click="showSyncModal = true">
+                    <Cloud :size="14" /> {{ t('welcome.configureSync') }}
+                  </button>
+                </div>
+
+                <button type="button" class="welcome-palette-hint" @click="showCommandPalette = true">
+                  <span class="kbd-group" aria-hidden="true">
+                    <template v-if="isMac">
+                      <kbd>⌘</kbd><kbd>⇧</kbd><kbd>P</kbd>
+                    </template>
+                    <template v-else>
+                      <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>P</kbd>
+                    </template>
+                  </span>
+                  <span>{{ t('welcome.commandPaletteHint') }}</span>
                 </button>
-                <button class="btn" @click="showImportModal = true">
-                  <FileCode2 :size="14" /> {{ t('welcome.importSshTabby') }}
-                </button>
-                <button class="btn" @click="showSyncModal = true">
-                  <Cloud :size="14" /> {{ t('welcome.configureSync') }}
-                </button>
+
+                <div v-if="recentHostEntries.length" class="welcome-recent">
+                  <span class="welcome-recent-label">{{ t('sidebar.recentTitle') }}</span>
+                  <div class="welcome-recent-list">
+                    <button
+                      v-for="h in recentHostEntries.slice(0, 5)"
+                      :key="`w-recent-${h.id}`"
+                      type="button"
+                      class="welcome-recent-btn"
+                      :title="`${h.username}@${h.hostname}:${h.port}`"
+                      @click="connectHost(h)"
+                    >
+                      <Server :size="12" class="welcome-recent-ico" />
+                      <span>{{ h.name }}</span>
+                    </button>
+                  </div>
+                </div>
               </div>
-              <div v-if="recentHostEntries.length" class="welcome-recent">
-                <span class="hint">{{ t('sidebar.recentTitle') }}:</span>
-                <button
-                  v-for="h in recentHostEntries.slice(0, 5)"
-                  :key="`w-recent-${h.id}`"
-                  class="welcome-recent-btn"
-                  :title="`${h.username}@${h.hostname}:${h.port}`"
-                  @click="connectHost(h)"
-                >
-                  <Clock :size="12" />
-                  <span>{{ h.name }}</span>
-                </button>
+
+              <div class="welcome-footer">
+                <p v-if="hosts.length" class="welcome-tip">{{ t('welcome.hint') }}</p>
+                <div v-if="dataDir" class="welcome-datadir" :title="dataDir">
+                  <FolderOpen :size="12" class="welcome-datadir-ico" />
+                  <span class="welcome-datadir-label">{{ t('welcome.dataDirLabel') }}</span>
+                  <span class="welcome-datadir-text mono">{{ dataDir }}</span>
+                  <button
+                    type="button"
+                    class="welcome-copy-btn"
+                    :class="{ copied: dataDirCopied }"
+                    :title="t('welcome.copyDataDir')"
+                    @click="copyDataDir"
+                  >
+                    <Check v-if="dataDirCopied" :size="12" />
+                    <Copy v-else :size="12" />
+                  </button>
+                </div>
               </div>
-              <p v-if="hosts.length" class="hint" style="margin-top: 14px">
-                {{ t('welcome.hint') }}
-              </p>
-              <p v-if="dataDir" class="hint mono" style="margin-top: 6px">{{ t('welcome.dataDir', { dir: dataDir }) }}</p>
             </div>
             <TerminalPane
               v-for="tab in stablePaneTabs"
@@ -2035,6 +2102,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
         <StatusView v-if="activeView === 'status'" :hosts="hosts" @connect="connectHost" />
       </section>
     </main>
+    </div>
 
     <!-- Modals -->
     <HostModal
@@ -2095,7 +2163,14 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   width: 100%;
   height: 100%;
   display: flex;
+  flex-direction: column;
   background: var(--bg-app);
+}
+
+.app-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
 }
 
 /* Floating Toast Notification */
@@ -2118,16 +2193,16 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   color: var(--text-primary);
 }
 
-.toast-success { border-color: var(--accent); }
+.toast-success { border-left: 3px solid var(--accent); }
 .toast-success .toast-ico { color: var(--accent); flex-shrink: 0; }
 
-.toast-error { border-color: var(--danger); }
+.toast-error { border-left: 3px solid var(--danger); }
 .toast-error .toast-ico { color: var(--danger); flex-shrink: 0; }
 
-.toast-warning { border-color: var(--warn); }
+.toast-warning { border-left: 3px solid var(--warn); }
 .toast-warning .toast-ico { color: var(--warn); flex-shrink: 0; }
 
-.toast-info { border-color: var(--accent-blue); }
+.toast-info { border-left: 3px solid var(--accent-blue); }
 .toast-info .toast-ico { color: var(--accent-blue); flex-shrink: 0; }
 
 .toast-text {
@@ -2217,28 +2292,34 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 }
 
 .brand {
-  height: 44px;
+  height: 54px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--border);
+  padding: 0 12px 0 14px;
   user-select: none;
 }
 
 .brand-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 9px;
+  background: linear-gradient(145deg, color-mix(in srgb, var(--accent) 16%, var(--bg-surface)), var(--bg-surface) 72%);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border-strong));
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 8%, transparent),
+    0 1px 2px rgba(0, 0, 0, 0.24);
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: var(--font-mono);
   font-weight: 700;
   font-size: 13px;
+  letter-spacing: -0.5px;
+  white-space: nowrap;
+  flex-direction: row;
 }
 
 .chev { color: var(--accent); }
@@ -2246,42 +2327,78 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 
 .brand-text {
   flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: 3px;
   line-height: 1.2;
 }
 
-.brand-text strong { font-size: 14px; letter-spacing: 0.3px; }
-.brand-text span { font-size: 11px; color: var(--text-muted); }
+.brand-text strong {
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.brand-text span {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-feature-settings: "tnum" 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.brand > .btn-icon {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 7px;
+}
 
 .search-box {
   position: relative;
-  padding: 0 10px 6px;
+  padding: 2px 12px 8px;
+}
+
+.search-box:focus-within .search-icon {
+  color: var(--accent);
 }
 
 .search-box input {
   width: 100%;
-  padding-left: 28px;
-  padding-right: 26px;
+  height: 32px;
+  padding: 0 28px 0 30px;
   font-size: 12px;
+  border-radius: 7px;
+  line-height: 30px;
 }
 
 .search-icon {
   position: absolute;
-  left: 19px;
-  top: 8px;
+  left: 22px;
+  top: 18px;
+  margin-top: -7px;
   color: var(--text-muted);
   pointer-events: none;
+  transition: color 0.14s ease;
 }
 
 .search-clear {
   position: absolute;
   right: 16px;
-  top: 6px;
-  padding: 2px;
-  border-radius: 4px;
-  color: var(--text-muted);
+  top: 18px;
+  margin-top: -10px;
+  width: 20px;
+  height: 20px;
   display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  color: var(--text-muted);
 }
 .search-clear:hover {
   color: var(--text-primary);
@@ -2292,24 +2409,30 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 2px 10px 6px 12px;
+  min-height: 28px;
+  padding: 0 10px 6px 14px;
   border-bottom: 1px solid var(--border);
-  margin-bottom: 4px;
+  margin-bottom: 6px;
 }
 
 .toolbar-info {
   font-size: 11px;
   color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .toolbar-actions {
   display: flex;
   align-items: center;
   gap: 2px;
+  flex-shrink: 0;
 }
 
 .tool-btn {
   padding: 4px;
+  border-radius: 5px;
 }
 
 .tool-btn:disabled {
@@ -2321,8 +2444,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-gutter: stable;
-  padding: 2px 6px 8px 8px;
+  padding: 0 8px 10px;
 }
 
 .group {
@@ -2340,11 +2462,11 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 .group-header {
   --row-bg: var(--bg-sidebar);
   position: relative;
-  height: 28px;
+  height: 30px;
   display: flex;
   align-items: center;
-  gap: 5px;
-  padding: 0 6px;
+  gap: 6px;
+  padding: 0 8px;
   border-radius: 6px;
   cursor: pointer;
   user-select: none;
@@ -2372,7 +2494,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 }
 
 .group-name {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 1;
   white-space: nowrap;
@@ -2381,7 +2503,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 }
 
 .group-count {
-  font-size: 10.5px;
+  font-size: 11px;
   line-height: 1;
   color: var(--text-muted);
   font-family: var(--font-mono);
@@ -2456,22 +2578,23 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 .recent-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px 4px 2px;
+  gap: 5px;
+  padding: 5px 4px 3px 6px;
 }
 
 .recent-chip {
   max-width: 100%;
+  height: 25px;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: 999px;
+  gap: 6px;
+  padding: 0 9px;
+  border-radius: 6px;
   font-size: 11.5px;
   color: var(--text-secondary);
   background: var(--bg-surface);
   border: 1px solid var(--border);
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
 }
 
 .recent-chip:hover {
@@ -2483,50 +2606,26 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 .recent-chip.active {
   background: var(--accent-soft);
   color: var(--accent);
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-color: color-mix(in srgb, var(--accent) 24%, transparent);
 }
 
 .recent-dot {
   width: 5px;
   height: 5px;
   border-radius: 50%;
-  background: var(--accent-blue);
+  background: var(--text-muted);
   flex-shrink: 0;
+}
+
+.recent-chip:hover .recent-dot,
+.recent-chip.active .recent-dot {
+  background: var(--accent);
 }
 
 .recent-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.welcome-recent {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  margin-top: 8px;
-  max-width: 520px;
-}
-
-.welcome-recent-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 12px;
-  color: var(--text-secondary);
-  background: var(--bg-surface);
-  border: 1px solid var(--border);
-  transition: background 0.12s, color 0.12s, border-color 0.12s;
-}
-
-.welcome-recent-btn:hover {
-  color: var(--text-primary);
-  background: var(--bg-surface-hover);
-  border-color: var(--accent-blue);
 }
 
 .host-item {
@@ -2541,18 +2640,37 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   overflow: hidden;
 }
 
+.host-item::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 9px;
+  bottom: 9px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  opacity: 0;
+  transform: scaleY(0.4);
+  transition: opacity 0.15s ease, transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .host-item:hover {
   --row-bg: var(--bg-surface-hover);
   background: var(--row-bg);
 }
 
 .host-item.selected {
-  --row-bg: color-mix(in srgb, var(--accent) 14%, var(--bg-sidebar));
+  --row-bg: color-mix(in srgb, var(--accent) 9%, var(--bg-sidebar));
   background: var(--row-bg);
 }
 
+.host-item.selected::before {
+  opacity: 1;
+  transform: scaleY(1);
+}
+
 .host-item.selected:hover {
-  --row-bg: color-mix(in srgb, var(--accent) 20%, var(--bg-sidebar));
+  --row-bg: color-mix(in srgb, var(--accent) 14%, var(--bg-sidebar));
   background: var(--row-bg);
 }
 
@@ -2594,6 +2712,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  letter-spacing: 0.01em;
 }
 
 .host-actions {
@@ -2665,7 +2784,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 }
 
 .topbar {
-  height: 44px;
+  height: 46px;
   flex-shrink: 0;
   position: relative;
   z-index: 25;
@@ -2673,7 +2792,7 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   align-items: center;
   justify-content: space-between;
   padding: 0 0 0 12px;
-  background: var(--bg-sidebar);
+  background: var(--bg-bar);
   border-bottom: 1px solid var(--border);
   user-select: none;
 }
@@ -2685,7 +2804,8 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 .topbar-left {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  min-width: 0;
 }
 
 .sidebar-toggle {
@@ -2694,55 +2814,99 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
 
 .mode-tabs {
   display: flex;
-  gap: 4px;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
 }
 
 .mode-btn {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
-  padding: 6px 12px;
+  height: 26px;
+  padding: 0 11px;
   border-radius: 6px;
-  font-size: 12.5px;
+  border: 1px solid transparent;
+  font-size: 12px;
+  white-space: nowrap;
   color: var(--text-secondary);
+  transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease, border-color 0.14s ease;
 }
 
-.mode-btn:hover {
-  background: var(--bg-surface-hover);
+.mode-btn:hover:not(.active) {
+  background: color-mix(in srgb, var(--bg-surface-hover) 70%, transparent);
   color: var(--text-primary);
 }
 
 .mode-btn.active {
   background: var(--bg-surface);
+  border-color: color-mix(in srgb, var(--border-strong) 65%, transparent);
   color: var(--accent);
-  border: 1px solid var(--border);
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
 }
 
 .count {
   font-size: 10px;
-  padding: 1px 5px;
+  line-height: 15px;
+  padding: 0 5px;
   border-radius: 999px;
   background: var(--accent-soft);
   color: var(--accent);
+  font-family: var(--font-mono);
 }
 
 .topbar-right {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 0;
   height: 100%;
+  flex-shrink: 0;
 }
+
+.topbar-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.topbar-group.has-sep {
+  margin-left: 6px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
+}
+
+.topbar-icon {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.topbar-icon:hover {
+  background: var(--bg-surface-hover);
+}
+
+.topbar-icon.topbar-icon-active {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
 
 .win-controls {
   display: flex;
   align-items: center;
   height: 100%;
-  margin-left: 4px;
+  margin-left: 8px;
   border-left: 1px solid var(--border);
 }
 
 .win-btn {
-  width: 42px;
+  width: 44px;
   height: 100%;
   display: inline-flex;
   align-items: center;
@@ -2762,11 +2926,27 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   color: #ffffff;
 }
 
+/* macOS: native traffic lights live at the far left of the full-width top bar */
+.is-mac .topbar {
+  padding-left: 82px;
+}
+
+.is-mac .topbar-right {
+  padding-right: 12px;
+}
+
 .lang-btn {
-  gap: 4px;
-  padding: 5px 8px;
-  font-size: 12px;
-  font-weight: 500;
+  height: 28px;
+  gap: 5px;
+  padding: 0 7px;
+  font-size: 11.5px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+}
+
+.lang-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-surface-hover);
 }
 
 .session-bar {
@@ -2814,6 +2994,10 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   background: var(--bg-surface);
   border-color: var(--border-strong);
   color: var(--text-primary);
+}
+
+.s-tab.active {
+  position: relative;
 }
 
 .tab-pill-enter-active,
@@ -2953,10 +3137,23 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   width: 7px;
   height: 7px;
   border-radius: 50%;
+  flex-shrink: 0;
 }
-.s-connecting { background: var(--warn); }
-.s-connected { background: var(--accent); }
+.s-connecting {
+  background: var(--warn);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--warn) 65%, transparent);
+  animation: dot-pulse 1.2s ease-in-out infinite;
+}
+.s-connected {
+  background: var(--accent);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 65%, transparent);
+}
 .s-error, .s-closed { background: var(--danger); }
+
+@keyframes dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
 
 .s-close {
   position: relative;
@@ -3069,52 +3266,299 @@ function patchTab(tabId: string, patch: Partial<TerminalTab>) {
   overflow: hidden;
 }
 
-.topbar-icon-active {
-  color: var(--accent);
-  background: var(--accent-soft);
-}
-
 .welcome {
+  position: relative;
+  width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  padding: 32px 24px 104px;
   color: var(--text-secondary);
-  padding: 20px;
   text-align: center;
+  overflow: hidden auto;
+}
+
+.welcome::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 46% 38% at 50% 42%, color-mix(in srgb, var(--accent) 5.5%, transparent), transparent 72%);
+}
+
+.welcome-hero {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  max-width: 600px;
+  animation: welcome-fade-in 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes welcome-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 .welcome-logo {
   width: 64px;
   height: 64px;
   border-radius: 16px;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-strong);
+  background: linear-gradient(150deg, color-mix(in srgb, var(--accent) 14%, var(--bg-surface)), var(--bg-surface) 68%);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border-strong));
+  box-shadow:
+    0 0 0 6px color-mix(in srgb, var(--accent) 4%, transparent),
+    0 0 0 7px color-mix(in srgb, var(--accent) 10%, transparent),
+    0 10px 28px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 9%, transparent);
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: var(--font-mono);
-  font-size: 28px;
+  font-size: 26px;
   font-weight: 700;
+  letter-spacing: -1px;
+  margin-bottom: 18px;
+  white-space: nowrap;
+  flex-direction: row;
 }
 
-.welcome h2 {
-  margin: 4px 0 0;
-  font-size: 24px;
+.welcome-logo .under {
+  animation: welcome-blink 1.2s steps(1) infinite;
+}
+
+@keyframes welcome-blink {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.2; }
+}
+
+.welcome-title {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
   color: var(--text-primary);
 }
 
-.welcome p {
-  margin: 0;
-  font-size: 13px;
-  color: var(--text-muted);
+.welcome-tagline {
+  margin: 10px 0 0;
+  max-width: 560px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--text-secondary);
 }
 
 .welcome-actions {
   display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
   gap: 10px;
-  margin-top: 10px;
+  margin-top: 24px;
+}
+
+.welcome-actions .btn {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  gap: 6px;
+}
+
+.welcome-palette-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 3px 8px 3px 4px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  transition: color 0.14s ease, background 0.14s ease;
+}
+
+.welcome-palette-hint:hover {
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--bg-surface) 70%, transparent);
+}
+
+.kbd-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.kbd-group kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 1px 0 var(--border);
+}
+
+.welcome-recent {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+  margin-top: 28px;
+  padding-top: 20px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  width: min(460px, 100%);
+}
+
+.welcome-recent-label {
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+}
+
+.welcome-recent-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+}
+
+.welcome-recent-btn {
+  max-width: 100%;
+  height: 30px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 11px;
+  border-radius: 7px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12);
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease, transform 0.14s ease;
+}
+
+.welcome-recent-btn span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.welcome-recent-ico {
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: color 0.14s ease;
+}
+
+.welcome-recent-btn:hover {
+  color: var(--accent);
+  background: var(--bg-surface-hover);
+  border-color: color-mix(in srgb, var(--accent) 38%, var(--border));
+  transform: translateY(-1px);
+}
+
+.welcome-recent-btn:hover .welcome-recent-ico {
+  color: var(--accent);
+}
+
+.welcome-footer {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: 20px;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.welcome-tip {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  opacity: 0.88;
+}
+
+.welcome-datadir {
+  max-width: min(520px, 100%);
+  height: 26px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 0 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--bg-sidebar) 75%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+}
+
+.welcome-datadir-ico {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.welcome-datadir-label {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+
+.welcome-datadir-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 10.5px;
+}
+
+.welcome-copy-btn {
+  width: 22px;
+  height: 20px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: var(--text-muted);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.welcome-copy-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.welcome-copy-btn.copied {
+  color: var(--accent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .welcome-hero,
+  .welcome-logo .under {
+    animation: none;
+  }
 }
 </style>

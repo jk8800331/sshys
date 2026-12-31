@@ -42,6 +42,10 @@ html, body, #app {
   -webkit-font-smoothing: antialiased;
 }
 
+::selection {
+  background: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
 button {
   font-family: inherit;
   font-size: inherit;
@@ -60,11 +64,20 @@ input, select, textarea {
   border-radius: 6px;
   padding: 7px 10px;
   outline: none;
-  transition: border-color 0.15s;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+}
+
+input:hover:not(:focus), select:hover:not(:focus), textarea:hover:not(:focus) {
+  border-color: var(--border-strong);
 }
 
 input:focus, select:focus, textarea:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+input::placeholder, textarea::placeholder {
+  color: var(--text-muted);
 }
 
 .btn {
@@ -114,20 +127,24 @@ button > svg {
   color: var(--accent-fg);
   border-color: var(--accent);
   font-weight: 600;
+  box-shadow:
+    0 1px 2px rgba(0, 0, 0, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 
 .btn-primary:hover:not(:disabled) {
   background: var(--accent);
   color: var(--accent-fg);
   border-color: var(--accent);
-  filter: brightness(0.92);
+  filter: brightness(0.94);
 }
 
 .btn-primary:active:not(:disabled) {
   background: var(--accent);
   color: var(--accent-fg);
   border-color: var(--accent);
-  filter: brightness(0.84);
+  filter: brightness(0.85);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
 }
 
 .btn-danger {
@@ -168,21 +185,25 @@ button > svg {
   font-weight: 500;
   background: var(--bg-surface-hover);
   color: var(--text-secondary);
+  border: 1px solid var(--border);
 }
 
 .badge-ok {
   background: var(--accent-soft);
   color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .badge-err {
   background: var(--danger-soft);
   color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
 .badge-blue {
   background: var(--accent-blue-soft);
   color: var(--accent-blue);
+  border-color: color-mix(in srgb, var(--accent-blue) 30%, transparent);
 }
 
 /* Modal overlay */
@@ -190,7 +211,7 @@ button > svg {
   position: fixed;
   inset: 0;
   background: rgba(5, 8, 14, 0.72);
-  backdrop-filter: blur(4px);
+  backdrop-filter: blur(6px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -202,17 +223,20 @@ button > svg {
   max-width: 92vw;
   max-height: 88vh;
   overflow-y: auto;
-  background: var(--bg-sidebar);
+  background:
+    linear-gradient(180deg, color-mix(in srgb, var(--bg-surface) 55%, var(--bg-sidebar)), var(--bg-sidebar) 140px);
   border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+  border-radius: 14px;
+  box-shadow:
+    0 24px 70px rgba(0, 0, 0, 0.55),
+    inset 0 1px 0 color-mix(in srgb, var(--text-primary) 7%, transparent);
 }
 
 .modal-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 18px;
+  padding: 15px 18px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -220,6 +244,7 @@ button > svg {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
+  letter-spacing: 0.01em;
 }
 
 .modal-body {
@@ -261,6 +286,7 @@ button > svg {
 
 .mono {
   font-family: var(--font-mono);
+  font-feature-settings: "tnum" 1;
 }
 
 ::-webkit-scrollbar {
@@ -270,7 +296,15 @@ button > svg {
 
 ::-webkit-scrollbar-thumb {
   background: var(--scroll-thumb);
-  border-radius: 4px;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--scroll-thumb) 60%, var(--text-muted));
+  border: 2px solid transparent;
+  background-clip: padding-box;
 }
 
 ::-webkit-scrollbar-track {

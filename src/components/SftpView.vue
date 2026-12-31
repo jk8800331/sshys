@@ -377,10 +377,12 @@ async function handleDelete(entry: SftpEntry) {
 .compact-badge {
   font-size: 10px;
   font-weight: 700;
-  padding: 1px 5px;
+  letter-spacing: 0.06em;
+  padding: 1px 6px;
   border-radius: 4px;
   background: var(--accent-soft);
   color: var(--accent);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
   flex-shrink: 0;
 }
 
@@ -424,18 +426,21 @@ async function handleDelete(entry: SftpEntry) {
 
 .notice {
   padding: 7px 12px;
-  border-radius: 6px;
+  border-radius: 7px;
   font-size: 12px;
+  border-left: 3px solid transparent;
 }
 
 .notice-ok {
   background: var(--accent-soft);
   color: var(--accent);
+  border-left-color: var(--accent);
 }
 
 .notice-err {
   background: var(--danger-soft);
   color: var(--danger);
+  border-left-color: var(--danger);
 }
 
 .table-wrap {
@@ -443,8 +448,9 @@ async function handleDelete(entry: SftpEntry) {
   min-height: 0;
   overflow: auto;
   border: 1px solid var(--border);
-  border-radius: var(--radius);
+  border-radius: 10px;
   background: var(--bg-sidebar);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--text-primary) 5%, transparent);
 }
 
 table {
@@ -455,10 +461,13 @@ table {
 th {
   position: sticky;
   top: 0;
+  z-index: 1;
   background: var(--bg-surface);
   color: var(--text-secondary);
   text-align: left;
   font-weight: 500;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
   padding: 9px 12px;
   border-bottom: 1px solid var(--border);
 }
@@ -468,8 +477,12 @@ td {
   border-bottom: 1px solid var(--border);
 }
 
+tr:last-child td {
+  border-bottom: none;
+}
+
 .row:hover {
-  background: var(--bg-surface-hover);
+  background: color-mix(in srgb, var(--bg-surface-hover) 60%, transparent);
 }
 
 .name-cell {
