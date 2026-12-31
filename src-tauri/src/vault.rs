@@ -775,8 +775,8 @@ mod tests {
         h_remote.deleted = true;
         h_remote.updated_at = t2;
 
-        let local = VaultData { version: 1, hosts: vec![h_local], snippets: vec![], secrets: None, updated_at: t1 };
-        let remote = VaultData { version: 1, hosts: vec![h_remote], snippets: vec![], secrets: None, updated_at: t2 };
+        let local = VaultData { version: 1, hosts: vec![h_local], snippets: vec![], port_forwards: vec![], secrets: None, updated_at: t1 };
+        let remote = VaultData { version: 1, hosts: vec![h_remote], snippets: vec![], port_forwards: vec![], secrets: None, updated_at: t2 };
 
         let (merged, count) = merge_vaults(&local, &remote, false);
         assert_eq!(count, 1);
@@ -800,8 +800,8 @@ mod tests {
         let mut rs = VaultSecrets::default();
         rs.passwords.insert(id.clone(), "should-be-removed".into());
 
-        let local = VaultData { version: 1, hosts: vec![h], snippets: vec![], secrets: None, updated_at: t1 };
-        let remote = VaultData { version: 1, hosts: vec![h_del], snippets: vec![], secrets: Some(rs), updated_at: t2 };
+        let local = VaultData { version: 1, hosts: vec![h], snippets: vec![], port_forwards: vec![], secrets: None, updated_at: t1 };
+        let remote = VaultData { version: 1, hosts: vec![h_del], snippets: vec![], port_forwards: vec![], secrets: Some(rs), updated_at: t2 };
 
         let (merged, _) = merge_vaults(&local, &remote, true);
         let secrets = merged.secrets.unwrap();
@@ -822,8 +822,8 @@ mod tests {
         rs.passwords.insert(active_id.clone(), "keep-me".into());
         rs.passwords.insert(del_id.clone(), "scrub-me".into());
 
-        let local = VaultData { version: 1, hosts: vec![h_active.clone()], snippets: vec![], secrets: None, updated_at: t1 };
-        let remote = VaultData { version: 1, hosts: vec![h_active, h_del], snippets: vec![], secrets: Some(rs), updated_at: t1 };
+        let local = VaultData { version: 1, hosts: vec![h_active.clone()], snippets: vec![], port_forwards: vec![], secrets: None, updated_at: t1 };
+        let remote = VaultData { version: 1, hosts: vec![h_active, h_del], snippets: vec![], port_forwards: vec![], secrets: Some(rs), updated_at: t1 };
 
         let (merged, _) = merge_vaults(&local, &remote, false);
         let preserved = merged.secrets.expect("remote secrets should be preserved");

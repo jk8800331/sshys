@@ -1289,6 +1289,7 @@ profiles:
             version: 1,
             hosts: vec![existing.clone(), other.clone()],
             snippets: vec![],
+            port_forwards: vec![],
             secrets: None,
             updated_at: Utc::now(),
         };
@@ -1309,6 +1310,7 @@ profiles:
             version: 1,
             hosts: vec![existing, other],
             snippets: vec![],
+            port_forwards: vec![],
             secrets: None,
             updated_at: Utc::now(),
         };

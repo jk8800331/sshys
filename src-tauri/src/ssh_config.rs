@@ -645,14 +645,14 @@ mod tests {
         assert_eq!(preview.existing_host_count, 2);
 
         // Append
-        let mut v_append = VaultData { version: 1, hosts: vec![existing.clone(), keep.clone()], snippets: vec![], secrets: None, updated_at: Utc::now() };
+        let mut v_append = VaultData { version: 1, hosts: vec![existing.clone(), keep.clone()], snippets: vec![], port_forwards: vec![], secrets: None, updated_at: Utc::now() };
         let (r_append, _) = apply_ssh_import(&parsed, ImportMode::Append, &mut v_append).unwrap();
         assert_eq!(r_append.imported, 1);
         assert_eq!(r_append.skipped_existing, 1);
         assert_eq!(v_append.hosts.iter().find(|h| h.id == old_id).unwrap().hostname, "10.0.0.1");
 
         // Overwrite
-        let mut v_over = VaultData { version: 1, hosts: vec![existing.clone(), keep.clone()], snippets: vec![], secrets: None, updated_at: Utc::now() };
+        let mut v_over = VaultData { version: 1, hosts: vec![existing.clone(), keep.clone()], snippets: vec![], port_forwards: vec![], secrets: None, updated_at: Utc::now() };
         let (r_over, cleanup_over) = apply_ssh_import(&parsed, ImportMode::Overwrite, &mut v_over).unwrap();
         assert_eq!(r_over.imported, 1);
         assert_eq!(r_over.updated, 1);
@@ -664,7 +664,7 @@ mod tests {
         assert_eq!(cleanup_over.delete_all_secrets, vec![old_id.clone()]);
 
         // Replace
-        let mut v_rep = VaultData { version: 1, hosts: vec![existing, keep], snippets: vec![], secrets: None, updated_at: Utc::now() };
+        let mut v_rep = VaultData { version: 1, hosts: vec![existing, keep], snippets: vec![], port_forwards: vec![], secrets: None, updated_at: Utc::now() };
         let (r_rep, cleanup_rep) = apply_ssh_import(&parsed, ImportMode::Replace, &mut v_rep).unwrap();
         assert_eq!(r_rep.imported, 2);
         assert_eq!(r_rep.removed_existing, 2);
