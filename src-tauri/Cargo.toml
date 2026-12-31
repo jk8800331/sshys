@@ -1,6 +1,6 @@
 [package]
 name = "sshys"
-version = "0.2.0"
+version = "0.3.0"
 description = "Cross-platform SSH, SFTP, Batch Execution, Monitoring & E2EE Sync client"
 authors = ["sshys"]
 edition = "2021"
